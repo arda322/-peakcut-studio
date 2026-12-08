@@ -14,7 +14,7 @@ def work(j,src,q):
     try:
         with (folder/'log.txt').open('wb') as log:
             p=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,timeout=7200,cwd=ROOT)
-        jobs[j]='done' if p.returncode==0 else 'error'
+        jobs[j]='done' if p.returncode==0 and (folder/'analysis.json').is_file() else 'error'
     except Exception as e:
         with (folder/'log.txt').open('a') as f: f.write('\nERROR: '+str(e))
         jobs[j]='error'
@@ -53,11 +53,16 @@ class H(BaseHTTPRequestHandler):
         u=urlparse(self.path); q=parse_qs(u.query)
         if LAN and u.path=='/' and secrets.compare_digest(q.get('key',[''])[0],KEY):
             self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/'); self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); return
-        if not self.auth(): return self.reply(403,{'error':'Use the private link printed by the server.'})
+        if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
+        if not self.auth():
+            if u.path=='/':
+                b=b'<!doctype html><meta name="viewport" content="width=device-width"><title>PeakCut sign in</title><h1>PeakCut Studio</h1><p>Use the full private HTTPS link printed by fix-and-start.sh in your Codespaces terminal. Do not share its access key.</p>'
+                self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
+            return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'V7','chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
         if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
         j,name=m.groups(); folder=JOBS/j
@@ -83,7 +88,7 @@ class H(BaseHTTPRequestHandler):
                 data=self.rfile.read(size)
                 if len(data)!=size: raise ValueError('Incomplete chunk.')
             else:
-                if size>16: raise ValueError('Invalid finish request.')
+                if not 0<=size<=16: raise ValueError('Invalid finish request.')
                 self.rfile.read(size)
             with lock:
                 if j not in uploads or jobs.get(j)!='uploading':
