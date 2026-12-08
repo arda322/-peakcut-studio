@@ -38,7 +38,9 @@ function upload(url,body){return new Promise((resolve,reject)=>{const x=new XMLH
     const r=await fetch(base+path,{method:'POST',headers:{'X-PeakCut':'1','Accept':'application/json','Content-Type':'application/octet-stream'},credentials:'same-origin',body});
     return readResponse(await r.text(),r.status,'Chunk upload');
   }
-  let offset=0,chunk=512*1024;
+  const transient=e=>e instanceof TypeError||[408,429,502,503,504].includes(e.httpStatus);
+  const pause=async(attempt)=>{const seconds=Math.min(20,2**attempt);status('Connection interrupted. Retrying upload in '+seconds+' seconds (attempt '+attempt+'/8)…',false,Math.round(15*offset/file.size));await new Promise(r=>setTimeout(r,seconds*1000))};
+  let offset=0,chunk=256*1024;
   try{
     while(offset<file.size){
       let end=Math.min(file.size,offset+chunk),attempt=0;
@@ -51,13 +53,23 @@ function upload(url,body){return new Promise((resolve,reject)=>{const x=new XMLH
           break;
         }catch(e){
           if(e.httpStatus===413&&chunk>32768){chunk=Math.floor(chunk/2);end=Math.min(file.size,offset+chunk);continue}
-          if((e instanceof TypeError||[429,502,503,504].includes(e.httpStatus))&&++attempt<=4){await new Promise(r=>setTimeout(r,1000*attempt));continue}
+          if(transient(e)&&++attempt<=8){await pause(attempt);continue}
           throw e;
         }
       }
     }
     status('Upload complete. Starting video analysis…',false,20);
-    return await post('/finish','');
+    for(let attempt=0;;){
+      try{return await post('/finish','')}
+      catch(e){
+        if(!transient(e)&&e.httpStatus!==409)throw e;
+        let existing;
+        try{existing=await api('/api/jobs/'+init.id)}catch(checkError){if(!transient(checkError)&&checkError.httpStatus!==404)throw checkError}
+        if(existing&&['running','done','error'].includes(existing.state))return {id:init.id};
+        if(++attempt>8)throw e;
+        await pause(attempt);
+      }
+    }
   }catch(e){try{await post('/cancel','')}catch(_){}throw e}
 }
 function fmt(n){return Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0')}function show(r){$('clips').replaceChildren();$('summary').textContent=r.clips.length+' rendered clip(s) · '+(r.weights.replay?'Replay data prioritized':'No replay data; content signals used')+' · '+(r.transcript.length?'Speech analyzed':'No speech transcript');$('report').href='/api/jobs/'+job+'/analysis.json?download=1';$('report').hidden=false;r.clips.forEach((c,i)=>{const row=document.createElement('div');row.className='clip';const d=document.createElement('div'),b=document.createElement('b'),s=document.createElement('small'),btn=document.createElement('button');b.textContent='Highlight '+(i+1);s.textContent=fmt(c.start)+' – '+fmt(c.end)+' · score '+Math.round(c.score*100);d.append(b,s);btn.textContent='Preview';btn.className='secondary';btn.onclick=()=>preview(c);row.append(d,btn);$('clips').append(row)});if(r.clips.length)preview(r.clips[0])}function preview(c){const u='/api/jobs/'+job+'/'+c.file;$('placeholder').hidden=true;$('preview').hidden=false;$('preview').src=u;$('download').href=u+'?download=1';$('download').hidden=false}async function poll(){let failures=0;for(;;){let j;try{j=await api('/api/jobs/'+job);failures=0}catch(e){if((e instanceof TypeError||[429,502,503,504].includes(e.httpStatus))&&++failures<=5){status('Connection temporarily unavailable. Reconnecting…',false);await new Promise(r=>setTimeout(r,3000));continue}throw e}$('log').textContent=j.log;$('diagnostics').hidden=false;if(j.state==='error'){$('diagnostics').open=true;throw Error('Editing failed: '+(j.log.trim().split('\n').filter(Boolean).at(-1)||'Check processing log.'));}if(j.state==='done'){show(j.report);status('Finished! Your clips are ready.',false,100);return}const l=j.log;if(/Rendering \d+\//.test(l)){const m=[...l.matchAll(/Rendering (\d+)\/(\d+)/g)].at(-1);status('Rendering clip '+m[1]+' of '+m[2]+'…',false,65+25*(+m[1]-1)/+m[2])}else if(l.includes('Scanning video frames'))status('Analyzing frames, audio and replay data…',false,55);else if(l.includes('Transcribing the entire'))status('Transcribing full video with Whisper…',false,35);else status('Preparing video / retrieving source…',false,20);await new Promise(r=>setTimeout(r,2000))}}$('go').onclick=async()=>{if(!$('permission').checked)return status('Confirm you have permission to edit the footage.',true);const body=mode==='url'?$('url').value.trim():$('file').files[0];if(!body)return status('Enter a link or choose a video.',true);if(missing.includes('faster_whisper')&&$('captions').checked)return status('Whisper is missing. Run setup first.',true);if(missing.includes('yt_dlp')&&mode==='url')return status('yt-dlp is missing. Run setup first.',true);busy=true;controls();$('clips').replaceChildren();$('summary').textContent='Processing…';$('preview').pause();$('preview').removeAttribute('src');$('preview').load();$('preview').hidden=true;$('placeholder').hidden=false;$('download').hidden=true;$('report').hidden=true;const q=new URLSearchParams({mode,authorized:'1'});for(const k of ['count','length','quality','font','model'])q.set(k,$(k).value);for(const k of ['captions','zoom','emoji'])q.set(k,$(k).checked?'1':'0');try{status('Submitting video…',false,5);let j=mode==='upload'?await uploadChunks(q,body):await upload('/api/jobs?'+q,body);job=j.id;await poll()}catch(e){let recovered=false;if(e.httpStatus===409){try{recovered=await recoverActive()}catch(recoveryError){status(recoveryError.message,true,0)}}if(!recovered){status(e.message,true,0);$('summary').textContent='No clips produced. Check the error and processing log.'}}finally{busy=false;controls()}};health().then(()=>{if(ready&&!busy)return recoverActive()}).catch(e=>status(e.message,true,0));
