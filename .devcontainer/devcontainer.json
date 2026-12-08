@@ -1,0 +1,14 @@
+{
+  "name": "PeakCut Studio",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "forwardPorts": [
+    8765
+  ],
+  "portsAttributes": {
+    "8765": {
+      "label": "PeakCut Studio (keep private)",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "bash setup.sh"
+}
