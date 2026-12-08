@@ -1,5 +1,11 @@
-# PeakCut Studio
+# PeakCut Studio — Stable
 
-[Open a Codespace](https://codespaces.new/arda322/-peakcut-studio?quickstart=1) on the main branch. Choose a 2-core machine to conserve included usage. Setup and startup now run automatically. Keep port 8765 private. In the Codespaces terminal, run `bash launch.sh` to display the private website URL; do not share its key. For an existing Codespace, pull the latest changes first (`git pull --ff-only origin main`).
+Start your existing Codespace. In a new terminal, run:
 
-Upload a short video you own or have permission to edit. Start with 720p, one clip and the tiny Whisper model. YouTube may block server-side video retrieval; authorized uploads are the fallback. Download your clips and stop the Codespace when finished. Do not enable paid usage without permission from the account's responsible adult. This public repository contains source only; keep videos and credentials out of Git.
+```bash
+cd /workspaces/-peakcut-studio && git pull --ff-only origin main && bash fix-and-start.sh
+```
+
+The repair checks Python dependencies and the real Whisper audio decoder, then starts the private server on port 8765. Open the complete HTTPS link printed after `PEAKCUT STABLE SERVER READY`. Keep its key private. The interface must say `STABLE · CAPTION FIX + CHUNK UPLOAD`. The first caption job downloads its selected Whisper model; the website does not wait for that download to start. Start with one 720p clip and Tiny Whisper. Use videos you own or have permission to edit. YouTube retrieval and replay metadata may be unavailable; use the original authorized video upload instead. Files up to 2 GB are uploaded in chunks, subject to storage and forwarding limits.
+
+Save your clips before restarting. Stop your Codespace when finished to conserve included usage. Do not enable paid usage without permission from the account's responsible adult. Keep the forwarded port private and do not commit videos or credentials.
