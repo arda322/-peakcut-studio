@@ -32,7 +32,7 @@ def acquire(source, work):
 def transcribe(audio, model, language):
     from faster_whisper import WhisperModel
     from importlib.metadata import version
-    print(f'PeakCut V5: Whisper {version("faster-whisper")}, PyAV {version("av")}; using FFmpeg PCM input',flush=True)
+    print(f'PeakCut V7: Whisper {version("faster-whisper")}, PyAV {version("av")}; using FFmpeg PCM input',flush=True)
     print('Transcribing the entire audio with Whisper (model downloads on first use)...',flush=True)
     m=WhisperModel(model,device='cpu',compute_type='int8')
     # FFmpeg has already decoded this file to 16 kHz mono signed PCM.
