@@ -1,0 +1,109 @@
+"""Private single-user PeakCut server."""
+import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import urlparse,parse_qs
+ROOT=Path(__file__).resolve().parent
+JOBS=ROOT/'jobs'; JOBS.mkdir(exist_ok=True)
+KEY=secrets.token_urlsafe(24); jobs={}; lock=threading.Lock(); LAN=False
+def work(j,src,q):
+    folder=JOBS/j
+    cmd=[sys.executable,'-u',str(ROOT/'peakcut.py'),str(src),'--out',str(folder),'--count',q['count'],'--length',q['length'],'--quality',q['quality'],'--font',q['font'],'--model',q['model']]
+    for k in ('captions','zoom','emoji'):
+        if q[k]=='0': cmd.append('--no-'+k)
+    try:
+        with (folder/'log.txt').open('wb') as log:
+            p=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,timeout=7200,cwd=ROOT)
+        jobs[j]='done' if p.returncode==0 else 'error'
+    except Exception as e:
+        with (folder/'log.txt').open('a') as f: f.write('\nERROR: '+str(e))
+        jobs[j]='error'
+    finally:
+        if isinstance(src,Path): src.unlink(missing_ok=True)
+class H(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def reply(self,n,d):
+        b=json.dumps(d).encode(); self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+    def auth(self):
+        return not LAN or ('peakcut='+KEY) in self.headers.get('Cookie','').split('; ')
+    def serve(self,p,mime,download=False):
+        if not p.is_file(): return self.reply(404,{'error':'File not found'})
+        size=p.stat().st_size; a=0; b=size-1; partial=False
+        r=self.headers.get('Range')
+        if r and mime=='video/mp4':
+            m=re.fullmatch(r'bytes=(\d*)-(\d*)',r)
+            if not m or not(m[1] or m[2]): return self.reply(416,{'error':'Unsupported range'})
+            if m[1]: a=int(m[1]); b=min(b,int(m[2])) if m[2] else b
+            else: a=max(0,size-int(m[2]))
+            if a>b or a>=size: return self.reply(416,{'error':'Range outside file'})
+            partial=True
+        self.send_response(206 if partial else 200); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(b-a+1)); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Accept-Ranges','bytes')
+        if partial: self.send_header('Content-Range',f'bytes {a}-{b}/{size}')
+        if download: self.send_header('Content-Disposition',f'attachment; filename="{p.name}"')
+        self.end_headers()
+        try:
+            with p.open('rb') as f:
+                f.seek(a); left=b-a+1
+                while left:
+                    data=f.read(min(left,1048576))
+                    if not data: break
+                    self.wfile.write(data); left-=len(data)
+        except (BrokenPipeError,ConnectionResetError): pass
+    def do_GET(self):
+        u=urlparse(self.path); q=parse_qs(u.query)
+        if LAN and u.path=='/' and secrets.compare_digest(q.get('key',[''])[0],KEY):
+            self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/'); self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); return
+        if not self.auth(): return self.reply(403,{'error':'Use the private link printed by the server.'})
+        if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
+        if u.path=='/api/health':
+            missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
+            return self.reply(200,{'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+        m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
+        if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
+        j,name=m.groups(); folder=JOBS/j
+        if name:
+            if jobs[j]!='done': return self.reply(409,{'error':'Not finished'})
+            return self.serve(folder/name,'video/mp4' if name.endswith('.mp4') else 'application/json','download' in q)
+        log=''
+        if (folder/'log.txt').exists():
+            with (folder/'log.txt').open('rb') as f: f.seek(max(0,f.seek(0,2)-10000)); log=f.read().decode(errors='replace')
+        report=json.loads((folder/'analysis.json').read_text(encoding='utf8')) if jobs[j]=='done' else {}
+        self.reply(200,{'state':jobs[j],'log':log,'report':report})
+    def do_POST(self):
+        if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
+        u=urlparse(self.path); j=None
+        if u.path!='/api/jobs': return self.reply(404,{'error':'Not found'})
+        try:
+            q={k:v[0] for k,v in parse_qs(u.query).items()}; size=int(self.headers.get('Content-Length','0'))
+            allowed={'count':('1','3','5'),'length':('5','15','30','45','60'),'quality':('720','1080'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('url','upload'),'authorized':('1',)}
+            if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
+            if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
+            if q['mode']=='url' and size>4096: raise ValueError('URL too long.')
+            with lock:
+                if 'running' in jobs.values(): return self.reply(409,{'error':'Another job is running.'})
+                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='running'
+            if q['mode']=='url':
+                v=urlparse(self.rfile.read(size).decode().strip()); h=v.hostname
+                if v.scheme not in ('http','https') or h not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'): raise ValueError('Enter a YouTube video URL or upload a file.')
+                vid=v.path.strip('/').split('/')[0] if h=='youtu.be' else (v.path.split('/')[2] if re.match(r'^/(shorts|live|embed)/[^/]+',v.path) else parse_qs(v.query).get('v',[''])[0])
+                if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid): raise ValueError('Invalid video ID.')
+                src='https://www.youtube.com/watch?v='+vid
+            else:
+                src=folder/'source.video'; left=size
+                with src.open('wb') as f:
+                    while left:
+                        b=self.rfile.read(min(left,1048576))
+                        if not b: raise ValueError('Upload interrupted')
+                        f.write(b); left-=len(b)
+            threading.Thread(target=work,args=(j,src,q),daemon=True).start(); self.reply(202,{'id':j})
+        except Exception as e:
+            if j: jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            self.reply(400,{'error':str(e)})
+if __name__=='__main__':
+    p=argparse.ArgumentParser(); p.add_argument('--lan',action='store_true'); p.add_argument('--port',type=int,default=8765); a=p.parse_args(); LAN=a.lan
+    server=ThreadingHTTPServer(('0.0.0.0' if LAN else '127.0.0.1',a.port),H)
+    suffix='?key='+KEY if LAN else ''
+    if LAN and os.environ.get('CODESPACE_NAME') and os.environ.get('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN'):
+        print(f"Open private website: https://{os.environ['CODESPACE_NAME']}-{a.port}.{os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']}/{suffix}",flush=True)
+    print(f'Open http://127.0.0.1:{a.port}/{suffix}',flush=True)
+    server.serve_forever()
