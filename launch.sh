@@ -8,6 +8,22 @@ flock 9
 if [ ! -x .venv/bin/python ]; then
   bash setup.sh
 fi
+if [ "${1:-}" = "--restart" ] && [ -f jobs/server.pid ]; then
+  oldpid="$(cat jobs/server.pid)"
+  if [[ "$oldpid" =~ ^[0-9]+$ ]] && kill -0 "$oldpid" 2>/dev/null; then
+    if [ "$(readlink -f /proc/"$oldpid"/cwd)" = "$PWD" ] && tr '\0' ' ' < /proc/"$oldpid"/cmdline | grep -q 'server.py'; then
+      kill "$oldpid"
+      for attempt in $(seq 1 20); do
+        if ! curl -s --max-time 1 -o /dev/null http://127.0.0.1:8765/; then break; fi
+        sleep 1
+      done
+    else
+      echo "Existing PID is not the PeakCut server; no process stopped."
+      exit 1
+    fi
+  fi
+  rm -f jobs/server.pid
+fi
 if [ -f jobs/server.pid ] && kill -0 "$(cat jobs/server.pid)" 2>/dev/null && curl -s --max-time 2 -o /dev/null http://127.0.0.1:8765/; then
   head -n 2 jobs/server.log
   exit 0
