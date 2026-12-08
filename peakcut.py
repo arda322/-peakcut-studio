@@ -55,9 +55,17 @@ def norm(x):
 def analyze(p, duration, audio, segments, heat):
     n=max(1,math.ceil(duration)); motion=np.zeros(n); faces=np.full(n,np.nan)
     print('Scanning video frames, audio energy and replay data...',flush=True)
-    import cv2
+    # Face tracking is optional; a broken OpenCV install must not block editing.
     prev=None
-    detector=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
+    detector=None
+    try:
+        import cv2
+        candidate=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
+        if candidate.empty():
+            raise RuntimeError('Face cascade could not be loaded')
+        detector=candidate
+    except Exception as exc:
+        print(f'Face tracking unavailable; using centered crop: {exc}',flush=True)
     # Sequential low-resolution decode at two frames per second via FFmpeg.
     proc=subprocess.Popen(['ffmpeg','-v','error','-i',str(p),'-an','-vf','fps=2,scale=320:180','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
     i=0
@@ -66,11 +74,16 @@ def analyze(p, duration, audio, segments, heat):
             b=proc.stdout.read(320*180)
             if len(b)!=320*180: break
             frame=np.frombuffer(b,dtype=np.uint8).reshape(180,320); sec=min(n-1,i//2)
-            if prev is not None: motion[sec]=max(motion[sec],float(cv2.absdiff(frame,prev).mean()))
-            if i%2==0:
-                found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(24,24))
-                if len(found):
-                    x,y,w,h=max(found,key=lambda f:f[2]*f[3]); faces[sec]=(x+w/2)/320
+            if prev is not None:
+                motion[sec]=max(motion[sec],float(np.abs(frame.astype(np.int16)-prev.astype(np.int16)).mean()))
+            if detector is not None and i%2==0:
+                try:
+                    found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(24,24))
+                    if len(found):
+                        x,y,w,h=max(found,key=lambda f:f[2]*f[3]); faces[sec]=(x+w/2)/320
+                except Exception as exc:
+                    print(f'Face tracking disabled; continuing with available crop anchors: {exc}',flush=True)
+                    detector=None
             prev=frame; i+=1
     finally:
         proc.stdout.close(); rc=proc.wait()
