@@ -57,7 +57,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'V7','chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
         if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
         j,name=m.groups(); folder=JOBS/j
