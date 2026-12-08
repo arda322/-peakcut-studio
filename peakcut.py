@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local automatic editor for footage you own or have permission to edit."""
-import argparse, json, math, re, shutil, subprocess, sys, tempfile
+import argparse, json, math, re, shutil, subprocess, sys, tempfile, traceback
 from pathlib import Path
 from urllib.parse import urlparse
 import numpy as np
@@ -31,6 +31,8 @@ def acquire(source, work):
 
 def transcribe(audio, model, language):
     from faster_whisper import WhisperModel
+    from importlib.metadata import version
+    print(f'PeakCut V5: Whisper {version("faster-whisper")}, PyAV {version("av")}; using FFmpeg PCM input',flush=True)
     print('Transcribing the entire audio with Whisper (model downloads on first use)...',flush=True)
     m=WhisperModel(model,device='cpu',compute_type='int8')
     # FFmpeg has already decoded this file to 16 kHz mono signed PCM.
@@ -197,4 +199,6 @@ def main():
 if __name__=='__main__':
     try: main()
     except KeyboardInterrupt: sys.exit('Cancelled.')
-    except Exception as e: sys.exit(f'ERROR: {e}')
+    except Exception as e:
+        traceback.print_exc()
+        sys.exit(f'ERROR: {e}')
