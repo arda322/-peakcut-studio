@@ -33,7 +33,14 @@ def transcribe(audio, model, language):
     from faster_whisper import WhisperModel
     print('Transcribing the entire audio with Whisper (model downloads on first use)...',flush=True)
     m=WhisperModel(model,device='cpu',compute_type='int8')
-    segs, _=m.transcribe(str(audio),word_timestamps=True,vad_filter=True,language=language)
+    # FFmpeg has already decoded this file to 16 kHz mono signed PCM.
+    # Pass samples directly to Whisper to avoid incompatible PyAV decoding APIs.
+    import wave
+    with wave.open(str(audio),'rb') as wav:
+        if wav.getframerate()!=16000 or wav.getnchannels()!=1 or wav.getsampwidth()!=2:
+            raise ValueError('Expected 16 kHz mono 16-bit PCM audio.')
+        samples=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype(np.float32)/32768.0
+    segs, _=m.transcribe(samples,word_timestamps=True,vad_filter=True,language=language)
     return [{'start':s.start,'end':s.end,'text':s.text.strip(),'words':[{'start':w.start,'end':w.end,'word':w.word.strip()} for w in (s.words or []) if w.start is not None and w.end is not None and w.word.strip()]} for s in segs]
 
 
