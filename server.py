@@ -1,11 +1,11 @@
 """Private single-user PeakCut server."""
-import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util
+import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
 ROOT=Path(__file__).resolve().parent
 JOBS=ROOT/'jobs'; JOBS.mkdir(exist_ok=True)
-KEY=secrets.token_urlsafe(24); jobs={}; lock=threading.Lock(); LAN=False
+KEY=secrets.token_urlsafe(24); jobs={}; uploads={}; lock=threading.Lock(); LAN=False
 def work(j,src,q):
     folder=JOBS/j
     cmd=[sys.executable,'-u',str(ROOT/'peakcut.py'),str(src),'--out',str(folder),'--count',q['count'],'--length',q['length'],'--quality',q['quality'],'--font',q['font'],'--model',q['model']]
@@ -57,7 +57,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
         if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
         j,name=m.groups(); folder=JOBS/j
@@ -69,9 +69,50 @@ class H(BaseHTTPRequestHandler):
             with (folder/'log.txt').open('rb') as f: f.seek(max(0,f.seek(0,2)-10000)); log=f.read().decode(errors='replace')
         report=json.loads((folder/'analysis.json').read_text(encoding='utf8')) if jobs[j]=='done' else {}
         self.reply(200,{'state':jobs[j],'log':log,'report':report})
+    def upload_part(self,j,action,q):
+        if action=='cancel':
+            with lock:
+                if jobs.get(j)=='uploading':
+                    uploads.pop(j,None); jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            return self.reply(200,{'ok':True})
+        try:
+            size=int(self.headers.get('Content-Length','0'))
+            if action=='chunk':
+                offset=int(q.get('offset',['-1'])[0])
+                if not 0<size<=1024*1024 or offset<0: raise ValueError('Invalid upload chunk.')
+                data=self.rfile.read(size)
+                if len(data)!=size: raise ValueError('Incomplete chunk.')
+            else:
+                if size>16: raise ValueError('Invalid finish request.')
+                self.rfile.read(size)
+            with lock:
+                if j not in uploads or jobs.get(j)!='uploading':
+                    return self.reply(409,{'error':'Upload expired or already finished.'})
+                entry=uploads[j]; p=JOBS/j/'source.video'; current=p.stat().st_size
+                if action=='chunk':
+                    if offset>current or offset+size>entry['total']:
+                        return self.reply(409,{'error':'Upload offset mismatch.','received':current})
+                    if offset<current:
+                        with p.open('rb') as f:
+                            f.seek(offset)
+                            if offset+size>current or f.read(size)!=data:
+                                return self.reply(409,{'error':'Upload chunk does not match previous data.','received':current})
+                    else:
+                        with p.open('ab') as f: f.write(data)
+                    entry['updated']=time.monotonic()
+                    return self.reply(200,{'received':p.stat().st_size})
+                if current!=entry['total']:
+                    return self.reply(409,{'error':'Upload is incomplete.','received':current})
+                uploads.pop(j); jobs[j]='running'
+                threading.Thread(target=work,args=(j,p,entry['settings']),daemon=True).start()
+                return self.reply(202,{'id':j})
+        except Exception as e:
+            return self.reply(400,{'error':str(e)})
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
+        m=re.fullmatch(r'/api/uploads/([a-f0-9]{32})/(chunk|finish|cancel)',u.path)
+        if m: return self.upload_part(m[1],m[2],parse_qs(u.query))
         if u.path!='/api/jobs': return self.reply(404,{'error':'Not found'})
         try:
             q={k:v[0] for k,v in parse_qs(u.query).items()}; size=int(self.headers.get('Content-Length','0'))
@@ -79,9 +120,22 @@ class H(BaseHTTPRequestHandler):
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
             if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
             if q['mode']=='url' and size>4096: raise ValueError('URL too long.')
+            chunked=q['mode']=='upload' and q.get('chunked')=='1'
+            if chunked:
+                total=int(q.get('total','0'))
+                if not 0<total<=2*1024**3 or size>16: raise ValueError('Upload must be between 1 byte and 2 GB.')
+                self.rfile.read(size)
+                if shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space for this video.')
             with lock:
-                if 'running' in jobs.values(): return self.reply(409,{'error':'Another job is running.'})
-                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='running'
+                for old_id,entry in list(uploads.items()):
+                    if time.monotonic()-entry['updated']>1800:
+                        uploads.pop(old_id,None); jobs.pop(old_id,None); shutil.rmtree(JOBS/old_id,ignore_errors=True)
+                if any(x in ('running','uploading') for x in jobs.values()): return self.reply(409,{'error':'Another job is running or uploading. Finish it first.'})
+                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='uploading' if chunked else 'running'
+                if chunked:
+                    (folder/'source.video').touch()
+                    uploads[j]={'total':total,'settings':q,'updated':time.monotonic()}
+            if chunked: return self.reply(201,{'id':j})
             if q['mode']=='url':
                 v=urlparse(self.rfile.read(size).decode().strip()); h=v.hostname
                 if v.scheme not in ('http','https') or h not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'): raise ValueError('Enter a YouTube video URL or upload a file.')
@@ -97,7 +151,7 @@ class H(BaseHTTPRequestHandler):
                         f.write(b); left-=len(b)
             threading.Thread(target=work,args=(j,src,q),daemon=True).start(); self.reply(202,{'id':j})
         except Exception as e:
-            if j: jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            if j: uploads.pop(j,None); jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             self.reply(400,{'error':str(e)})
 if __name__=='__main__':
     p=argparse.ArgumentParser(); p.add_argument('--lan',action='store_true'); p.add_argument('--port',type=int,default=8765); a=p.parse_args(); LAN=a.lan
