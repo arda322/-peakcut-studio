@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Local automatic editor for footage you own or have permission to edit."""
+import argparse, json, math, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+import numpy as np
+
+
+def run(cmd, **kw):
+    return subprocess.run([str(x) for x in cmd], check=True, **kw)
+
+
+def probe(p):
+    return json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',p],capture_output=True,text=True).stdout)
+
+
+def acquire(source, work):
+    if urlparse(source).scheme not in ('http','https'):
+        p=Path(source).expanduser().resolve()
+        if not p.is_file(): raise ValueError('Video file not found: '+str(p))
+        return p, []
+    import yt_dlp
+    opts={'format':'bv*[height<=1080]+ba/b[height<=1080]/b','outtmpl':str(work/'source.%(ext)s'),'merge_output_format':'mp4','noplaylist':True,'restrictfilenames':True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info=ydl.extract_info(source, download=True)
+    if info.get('_type') in ('playlist','multi_video'): raise ValueError('Provide one video, not a playlist.')
+    files=[p for p in work.glob('source.*') if p.suffix.lower() in ('.mp4','.mkv','.webm','.mov','.avi')]
+    if len(files)!=1: raise RuntimeError('Could not locate the downloaded video. Use an authorized local MP4 instead.')
+    return files[0], info.get('heatmap') or []
+
+
+def transcribe(audio, model, language):
+    from faster_whisper import WhisperModel
+    print('Transcribing the entire audio with Whisper (model downloads on first use)...',flush=True)
+    m=WhisperModel(model,device='cpu',compute_type='int8')
+    segs, _=m.transcribe(str(audio),word_timestamps=True,vad_filter=True,language=language)
+    return [{'start':s.start,'end':s.end,'text':s.text.strip(),'words':[{'start':w.start,'end':w.end,'word':w.word.strip()} for w in (s.words or []) if w.start is not None and w.end is not None and w.word.strip()]} for s in segs]
+
+
+def norm(x):
+    x=np.asarray(x,dtype=float)
+    top=np.percentile(x,95) if len(x) else 0
+    return np.clip(x/top,0,1) if top>1e-8 else np.zeros_like(x)
+
+
+def analyze(p, duration, audio, segments, heat):
+    n=max(1,math.ceil(duration)); motion=np.zeros(n); faces=np.full(n,np.nan)
+    print('Scanning video frames, audio energy and replay data...',flush=True)
+    import cv2
+    prev=None
+    detector=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
+    # Sequential low-resolution decode at two frames per second via FFmpeg.
+    proc=subprocess.Popen(['ffmpeg','-v','error','-i',str(p),'-an','-vf','fps=2,scale=320:180','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
+    i=0
+    try:
+        while True:
+            b=proc.stdout.read(320*180)
+            if len(b)!=320*180: break
+            frame=np.frombuffer(b,dtype=np.uint8).reshape(180,320); sec=min(n-1,i//2)
+            if prev is not None: motion[sec]=max(motion[sec],float(cv2.absdiff(frame,prev).mean()))
+            if i%2==0:
+                found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(24,24))
+                if len(found):
+                    x,y,w,h=max(found,key=lambda f:f[2]*f[3]); faces[sec]=(x+w/2)/320
+            prev=frame; i+=1
+    finally:
+        proc.stdout.close(); rc=proc.wait()
+    if rc: raise RuntimeError('Video frame decoding failed.')
+    energy=np.zeros(n)
+    if audio:
+        import wave
+        with wave.open(str(audio),'rb') as wav:
+            for j in range(n):
+                a=np.frombuffer(wav.readframes(16000),dtype=np.int16).astype(float)/32768
+                if len(a): energy[j]=np.sqrt(np.mean(a*a))
+    speech=np.zeros(n); hooks=np.zeros(n); replay=np.zeros(n)
+    hook_re=r'\b(wait|why|how|actually|but|never|best|first|finally|look|really|secret|imagine|because|wow|what if)\b'
+    for s in segments:
+        a=max(0,int(s['start'])); b=min(n,max(a+1,math.ceil(s['end'])))
+        speech[a:b]=min(1,len(s['text'].split())/max(1,s['end']-s['start'])/3)
+        hooks[a:b]=min(1,(len(re.findall(hook_re,s['text'].lower()))+s['text'].count('?')+s['text'].count('!'))/2)
+    for h in heat:
+        try:
+            a=max(0,int(h['start_time'])); b=min(n,math.ceil(h['end_time'])); replay[a:b]=np.maximum(replay[a:b],float(h['value']))
+        except (KeyError,TypeError,ValueError): continue
+    signals={'motion':norm(motion),'audio':norm(energy),'speech':speech,'hooks':hooks,'replay':replay}
+    weights={'motion':.20,'audio':.20,'speech':.35,'hooks':.25,'replay':0}
+    if replay.max()>0: weights={'motion':.10,'audio':.10,'speech':.15,'hooks':.10,'replay':.55}
+    score=sum(signals[k]*v for k,v in weights.items())
+    return score,faces,signals,weights
+
+
+def pick(score,duration,length,count,segments):
+    length=min(duration,length); candidates=[]
+    starts=set(float(x) for x in range(0,max(1,int(duration-length)+1),2)); starts.add(max(0,duration-length))
+    starts.update(max(0,min(duration-length,float(s['start']))) for s in segments)
+    for a in starts:
+        b=min(duration,a+length); chunk=score[int(a):max(int(a)+1,math.ceil(b))]
+        value=.65*float(chunk.mean())+.35*float(np.percentile(chunk,90))
+        # Penalize cutting in the middle of a sentence.
+        if any(s['start']+.3<a<s['end']-.3 for s in segments): value-=.08
+        if any(s['start']+.3<b<s['end']-.3 for s in segments): value-=.05
+        candidates.append((value,a,b))
+    chosen=[]
+    for value,a,b in sorted(candidates,reverse=True):
+        if any(max(0,min(b,y)-max(a,x))>.20*length for _,x,y in chosen): continue
+        chosen.append((value,a,b))
+        if len(chosen)>=count: break
+    return chosen
+
+
+def stamp(t):
+    c=max(0,round(t*100)); return f'{c//360000}:{c//6000%60:02}:{c//100%60:02}.{c%100:02}'
+
+
+def esc(s):
+    return s.replace('\\','／').replace('{','(').replace('}',')').replace('\n',' ')
+
+
+def captions(path,segments,start,end,font,emoji,width,height):
+    # ASS subtitle layers with active word highlighting, burned in by libass.
+    size=round(height*.038); margin=round(height*.23)
+    header=f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Main,{font},{size},&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,65,65,{margin},1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
+    events=[]
+    for s in segments:
+        words=[w for w in s['words'] if w['end']>start and w['start']<end]
+        groups=[]; group=[]
+        for w in words:
+            if group and (len(group)>=4 or len(' '.join(x['word'] for x in group+[w]))>24 or w['start']-group[-1]['end']>.5): groups.append(group); group=[]
+            group.append(w)
+        if group: groups.append(group)
+        for group in groups:
+            raw=' '.join(w['word'] for w in group)
+            symbol=''
+            if emoji:
+                if re.search(r'\b(wow|amazing|incredible)\b',raw,re.I): symbol=' ✨'
+                elif re.search(r'\b(laugh|funny|hilarious)\b',raw,re.I): symbol=' 😂'
+                elif re.search(r'\b(win|goal|best)\b',raw,re.I): symbol=' 🔥'
+            for i,w in enumerate(group):
+                a=max(start,w['start']); b=min(end,group[i+1]['start'] if i+1<len(group) else w['end']+.12)
+                if b-a<.02: continue
+                txt=' '.join((r'{\c&H0000E8FF&}'+esc(x['word'])+r'{\c&H00FFFFFF&}') if i==j else esc(x['word']) for j,x in enumerate(group))+symbol
+                events.append(f'Dialogue: 0,{stamp(a-start)},{stamp(b-start)},Main,,0,0,0,,{txt}')
+    path.write_text(header+'\n'.join(events)+'\n',encoding='utf-8-sig')
+
+
+def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom):
+    # Static face-aware crop anchor per clip, smooth periodic punch-in (no speed change).
+    fs=faces[int(start):math.ceil(end)]; valid=fs[np.isfinite(fs)]; anchor=float(np.median(valid)) if len(valid) else .5
+    with tempfile.TemporaryDirectory(prefix='peakcut_render_') as tmp:
+        tmp=Path(tmp); captions(tmp/'captions.ass',segments,start,end,font,emoji,width,height)
+        # First cover the vertical canvas, then use a fixed output crop with animated scale.
+        z="1+0.10*pow(sin(PI*t/6),2)" if zoom else '1'
+        vf=(f"scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,"
+            f"crop={width}:{height}:'max(0,min(iw-ow,iw*{anchor:.4f}-ow/2))':(ih-oh)/2,setsar=1,"
+            f"scale=w='ceil({width}*({z})/2)*2':h='ceil({height}*({z})/2)*2':eval=frame,"
+            f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1,fps=30,ass=captions.ass")
+        run(['ffmpeg','-hide_banner','-loglevel','error','-y','-ss',f'{start:.3f}','-i',p,'-t',f'{end-start:.3f}','-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf,'-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-movflags','+faststart',out],cwd=tmp)
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=3); ap.add_argument('--length',type=float,default=30); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='1080'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
+    if not args.source: ap.error('A video is required.')
+    if not 1<=args.count<=20 or not 3<=args.length<=180: ap.error('Choose 1–20 clips, 3–180 seconds each.')
+    if any(c in args.font for c in ',\r\n'): ap.error('Invalid font name.')
+    if not all(shutil.which(x) for x in ('ffmpeg','ffprobe')): raise RuntimeError('Install FFmpeg and ffprobe, then restart your terminal.')
+    out=Path(args.out).expanduser().resolve(); out.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='peakcut_') as temp:
+        work=Path(temp); p,heat=acquire(args.source,work)
+        if args.replay_json: heat=json.loads(Path(args.replay_json).read_text())
+        meta=probe(p); duration=float(meta['format']['duration']); streams=meta['streams']
+        if not any(s['codec_type']=='video' for s in streams) or duration<=0: raise ValueError('Input must contain a video with a known duration.')
+        audio=None; segments=[]
+        if any(s['codec_type']=='audio' for s in streams):
+            audio=work/'audio.wav'; run(['ffmpeg','-v','error','-y','-i',p,'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',audio])
+            if not args.no_captions: segments=transcribe(audio,args.model,args.language)
+        if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
+        score,faces,signals,weights=analyze(p,duration,audio,segments,heat)
+        print('Replay data available.' if weights['replay'] else 'No replay data available; using content signals.',flush=True)
+        chosen=pick(score,duration,args.length,args.count,segments); width,height=(1080,1920) if args.quality=='1080' else (720,1280)
+        report={'duration':duration,'weights':weights,'transcript':segments,'clips':[]}
+        for i,(value,a,b) in enumerate(chosen,1):
+            target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
+            render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom)
+            report['clips'].append({'file':target.name,'start':a,'end':b,'score':round(value,3),'signals':{k:round(float(v[int(a):math.ceil(b)].mean()),3) for k,v in signals.items()}})
+            (out/'analysis.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+        print(f'Finished. {len(chosen)} MP4 clip(s) and analysis.json saved in {out}',flush=True)
+
+if __name__=='__main__':
+    try: main()
+    except KeyboardInterrupt: sys.exit('Cancelled.')
+    except Exception as e: sys.exit(f'ERROR: {e}')
