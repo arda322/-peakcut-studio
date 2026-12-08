@@ -10,5 +10,7 @@
       "onAutoForward": "notify"
     }
   },
-  "postCreateCommand": "bash setup.sh"
+  "postCreateCommand": "bash setup.sh",
+  "postStartCommand": "bash launch.sh",
+  "postAttachCommand": "bash launch.sh"
 }
