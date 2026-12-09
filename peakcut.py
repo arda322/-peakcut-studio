@@ -43,7 +43,7 @@ def transcribe(audio, model, language):
         if wav.getframerate()!=16000 or wav.getnchannels()!=1 or wav.getsampwidth()!=2:
             raise ValueError('Expected 16 kHz mono 16-bit PCM audio.')
         samples=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype(np.float32)/32768.0
-    segs, _=m.transcribe(samples,word_timestamps=True,vad_filter=True,language=language)
+    segs, _=m.transcribe(samples,word_timestamps=True,vad_filter=True,language=language,beam_size=1,best_of=1)
     return [{'start':s.start,'end':s.end,'text':s.text.strip(),'words':[{'start':w.start,'end':w.end,'word':w.word.strip()} for w in (s.words or []) if w.start is not None and w.end is not None and w.word.strip()]} for s in segs]
 
 
@@ -230,11 +230,12 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
     fs=faces[int(start):math.ceil(end)]; valid=fs[np.isfinite(fs)]; anchor=float(np.median(valid)) if len(valid) else .5
     with tempfile.TemporaryDirectory(prefix='peakcut_render_') as tmp:
         tmp=Path(tmp); captions(tmp/'captions.ass',segments,start,end,font,emoji,width,height)
+        fps=24 if height>=1920 else 30
         if layout=='fit':
-            vf=(f"fps=30,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,"
+            vf=(f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101018,setsar=1")
         else:
-            vf=(f"fps=30,scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
+            vf=(f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
                 f"crop={width}:{height}:'max(0,min(iw-ow,iw*{anchor:.4f}-ow/2))':(ih-oh)/2,setsar=1")
             if zoom:
                 z="1+0.06*pow(sin(PI*t/6),2)"
@@ -242,7 +243,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                      f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1")
         if segments: vf+=',ass=captions.ass'
         cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads','2','-ss',f'{start:.3f}','-i',str(p),'-t',f'{end-start:.3f}',
-             '-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf,'-c:v','libx264','-threads','2','-preset','veryfast','-crf','21',
+             '-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf,'-c:v','libx264','-threads','2','-preset','superfast','-crf','21',
              '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-progress','pipe:1','-nostats',str(out)]
         with subprocess.Popen(cmd,cwd=tmp,stdout=subprocess.PIPE,text=True) as proc:
             last=-5
