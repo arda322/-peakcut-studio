@@ -64,39 +64,42 @@ def bursts(x, seconds=12):
     return norm(np.maximum(0,x-baseline))
 
 
-def analyze(p, duration, audio, segments, heat):
+def analyze(p, duration, audio, segments, heat, layout='fit'):
     n=max(1,math.ceil(duration)); motion=np.zeros(n); faces=np.full(n,np.nan)
     print('Scanning video frames, audio energy and replay data...',flush=True)
     # Face tracking is optional; a broken OpenCV install must not block editing.
     prev=None
     detector=None
     try:
+        if layout!='fill': raise ImportError('Full-frame layout does not need face tracking')
         import cv2
+        cv2.setNumThreads(1)
         candidate=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
         if candidate.empty():
             raise RuntimeError('Face cascade could not be loaded')
         detector=candidate
     except Exception as exc:
-        print(f'Face tracking unavailable; using centered crop: {exc}',flush=True)
-    # Sequential low-resolution decode at two frames per second via FFmpeg.
-    proc=subprocess.Popen(['ffmpeg','-v','error','-i',str(p),'-an','-vf','fps=2,scale=320:180','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
+        if layout=='fill': print(f'Face tracking unavailable; using centered crop: {exc}',flush=True)
+    # One small frame per second; expensive face detection only for fill mode.
+    proc=subprocess.Popen(['ffmpeg','-v','error','-threads','2','-i',str(p),'-map','0:v:0','-an','-sn','-filter_threads','1','-vf','fps=1,scale=192:108:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
     i=0
     try:
         while True:
-            b=proc.stdout.read(320*180)
-            if len(b)!=320*180: break
-            frame=np.frombuffer(b,dtype=np.uint8).reshape(180,320); sec=min(n-1,i//2)
+            b=proc.stdout.read(192*108)
+            if len(b)!=192*108: break
+            frame=np.frombuffer(b,dtype=np.uint8).reshape(108,192); sec=min(n-1,i)
             if prev is not None:
                 motion[sec]=max(motion[sec],float(np.abs(frame.astype(np.int16)-prev.astype(np.int16)).mean()))
-            if detector is not None and i%2==0:
+            if detector is not None and i%5==0:
                 try:
-                    found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(24,24))
+                    found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(15,15))
                     if len(found):
-                        x,y,w,h=max(found,key=lambda f:f[2]*f[3]); faces[sec]=(x+w/2)/320
+                        x,y,w,h=max(found,key=lambda f:f[2]*f[3]); faces[sec]=(x+w/2)/192
                 except Exception as exc:
                     print(f'Face tracking disabled; continuing with available crop anchors: {exc}',flush=True)
                     detector=None
             prev=frame; i+=1
+            if i%15==0: print(f'Frame analysis: {min(100,int(100*i/n))}% ({min(i,n)}/{n})',flush=True)
     finally:
         proc.stdout.close(); rc=proc.wait()
     if rc: raise RuntimeError('Video frame decoding failed.')
@@ -221,22 +224,40 @@ def captions(path,segments,start,end,font,emoji,width,height):
     path.write_text(header+'\n'.join(events)+'\n',encoding='utf-8-sig')
 
 
-def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom):
-    # Static face-aware crop anchor per clip, smooth periodic punch-in (no speed change).
+def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='fit'):
+    # Full-frame mode fits the complete source into the portrait canvas.
+    # Fill mode crops horizontally; zoom is optional and intentionally disabled in fit mode.
     fs=faces[int(start):math.ceil(end)]; valid=fs[np.isfinite(fs)]; anchor=float(np.median(valid)) if len(valid) else .5
     with tempfile.TemporaryDirectory(prefix='peakcut_render_') as tmp:
         tmp=Path(tmp); captions(tmp/'captions.ass',segments,start,end,font,emoji,width,height)
-        # First cover the vertical canvas, then use a fixed output crop with animated scale.
-        z="1+0.10*pow(sin(PI*t/6),2)" if zoom else '1'
-        vf=(f"scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,"
-            f"crop={width}:{height}:'max(0,min(iw-ow,iw*{anchor:.4f}-ow/2))':(ih-oh)/2,setsar=1,"
-            f"scale=w='ceil({width}*({z})/2)*2':h='ceil({height}*({z})/2)*2':eval=frame,"
-            f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1,fps=30,ass=captions.ass")
-        run(['ffmpeg','-hide_banner','-loglevel','error','-y','-ss',f'{start:.3f}','-i',p,'-t',f'{end-start:.3f}','-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf,'-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-movflags','+faststart',out],cwd=tmp)
+        if layout=='fit':
+            vf=(f"fps=30,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101018,setsar=1")
+        else:
+            vf=(f"fps=30,scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
+                f"crop={width}:{height}:'max(0,min(iw-ow,iw*{anchor:.4f}-ow/2))':(ih-oh)/2,setsar=1")
+            if zoom:
+                z="1+0.06*pow(sin(PI*t/6),2)"
+                vf+=(f",scale=w='ceil({width}*({z})/2)*2':h='ceil({height}*({z})/2)*2':eval=frame:flags=fast_bilinear,"
+                     f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1")
+        if segments: vf+=',ass=captions.ass'
+        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads','2','-ss',f'{start:.3f}','-i',str(p),'-t',f'{end-start:.3f}',
+             '-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf,'-c:v','libx264','-threads','2','-preset','veryfast','-crf','21',
+             '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-progress','pipe:1','-nostats',str(out)]
+        with subprocess.Popen(cmd,cwd=tmp,stdout=subprocess.PIPE,text=True) as proc:
+            last=-5
+            for line in proc.stdout:
+                if line.startswith('out_time_us='):
+                    try: percent=max(0,min(99,int(100*int(line.split('=',1)[1])/(1e6*max(.1,end-start)))))
+                    except ValueError: continue
+                    if percent>=last+5:
+                        print(f'Clip render progress: {percent}%',flush=True); last=percent
+            if proc.wait(): raise RuntimeError('FFmpeg rendering failed; check the processing log.')
+        print('Clip render progress: 100%',flush=True)
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=3); ap.add_argument('--length',type=float,default=30); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='1080'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',type=float,default=30); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
     if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
     if not args.source: ap.error('A video is required.')
     if not 1<=args.count<=20 or not 3<=args.length<=180: ap.error('Choose 1–20 clips, 3–180 seconds each.')
@@ -253,16 +274,16 @@ def main():
             audio=work/'audio.wav'; run(['ffmpeg','-v','error','-y','-i',p,'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',audio])
             if not args.no_captions: segments=transcribe(audio,args.model,args.language)
         if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
-        score,faces,signals,weights=analyze(p,duration,audio,segments,heat)
+        score,faces,signals,weights=analyze(p,duration,audio,segments,heat,args.layout)
         print('Replay data available.' if weights['replay'] else 'No replay data available; using content signals.',flush=True)
         print('Ranking highlights by opening hook, reactions, activity bursts, replay and clean boundaries...',flush=True)
         chosen=pick(score,duration,args.length,args.count,segments,signals); width,height=(1080,1920) if args.quality=='1080' else (720,1280)
         report={'duration':duration,'ranking':'highlight-v2','weights':weights,'transcript':segments,'clips':[]}
         for i,(value,a,b) in enumerate(chosen,1):
             target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
-            render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom)
+            render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout)
             report['clips'].append({'file':target.name,'start':a,'end':b,'score':round(value,3),'signals':{k:round(float(v[int(a):math.ceil(b)].mean()),3) for k,v in signals.items()}})
-            (out/'analysis.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+            pending=out/'analysis.tmp'; pending.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8'); pending.replace(out/'analysis.json')
         print(f'Finished. {len(chosen)} MP4 clip(s) and analysis.json saved in {out}',flush=True)
 
 if __name__=='__main__':
