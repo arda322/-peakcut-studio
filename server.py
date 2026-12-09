@@ -23,7 +23,12 @@ def work(j,src,q):
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def reply(self,n,d):
-        b=json.dumps(d).encode(); self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+        b=json.dumps(d).encode()
+        try:
+            self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
+            # A lost response must not roll back an accepted upload or job.
+            pass
     def auth(self):
         return not LAN or ('peakcut='+KEY) in self.headers.get('Cookie','').split('; ')
     def serve(self,p,mime,download=False):
@@ -62,10 +67,13 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
+                if active and active['state']=='uploading' and active['id'] in uploads:
+                    entry=uploads[active['id']]
+                    active.update(received=(JOBS/active['id']/'source.video').stat().st_size,total=entry['total'])
             return self.reply(200,{'active':active})
         m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
         if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
@@ -88,7 +96,7 @@ class H(BaseHTTPRequestHandler):
             size=int(self.headers.get('Content-Length','0'))
             if action=='chunk':
                 offset=int(q.get('offset',['-1'])[0])
-                if not 0<size<=1024*1024 or offset<0: raise ValueError('Invalid upload chunk.')
+                if not 0<size<=8*1024**2 or offset<0: raise ValueError('Invalid upload chunk.')
                 data=self.rfile.read(size)
                 if len(data)!=size: raise ValueError('Incomplete chunk.')
             else:
@@ -134,17 +142,24 @@ class H(BaseHTTPRequestHandler):
                 total=int(q.get('total','0'))
                 if not 0<total<=2*1024**3 or size>16: raise ValueError('Upload must be between 1 byte and 2 GB.')
                 self.rfile.read(size)
-                if shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space for this video.')
+                fingerprint=q.get('fingerprint','')
+                if fingerprint and not re.fullmatch(r'[a-f0-9]{64}',fingerprint): raise ValueError('Invalid file fingerprint.')
             with lock:
                 for old_id,entry in list(uploads.items()):
-                    if time.monotonic()-entry['updated']>1800:
+                    if time.monotonic()-entry['updated']>7200:
                         uploads.pop(old_id,None); jobs.pop(old_id,None); shutil.rmtree(JOBS/old_id,ignore_errors=True)
+                if chunked and fingerprint:
+                    for old_id,entry in uploads.items():
+                        if jobs.get(old_id)=='uploading' and entry['total']==total and entry['settings']==q:
+                            entry['updated']=time.monotonic()
+                            return self.reply(200,{'id':old_id,'received':(JOBS/old_id/'source.video').stat().st_size})
                 if any(x in ('running','uploading') for x in jobs.values()): return self.reply(409,{'error':'Another job is running or uploading. Finish it first.'})
+                if chunked and shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space for this video.')
                 j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='uploading' if chunked else 'running'
                 if chunked:
                     (folder/'source.video').touch()
                     uploads[j]={'total':total,'settings':q,'updated':time.monotonic()}
-            if chunked: return self.reply(201,{'id':j})
+            if chunked: return self.reply(201,{'id':j,'received':0})
             if q['mode']=='url':
                 v=urlparse(self.rfile.read(size).decode().strip()); h=v.hostname
                 if v.scheme not in ('http','https') or h not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'): raise ValueError('Enter a YouTube video URL or upload a file.')
