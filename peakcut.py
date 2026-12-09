@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local automatic editor for footage you own or have permission to edit."""
 import argparse, json, math, re, shutil, subprocess, sys, tempfile, traceback
+from bisect import bisect_right
 from pathlib import Path
 from urllib.parse import urlparse
 import numpy as np
@@ -48,8 +49,19 @@ def transcribe(audio, model, language):
 
 def norm(x):
     x=np.asarray(x,dtype=float)
-    top=np.percentile(x,95) if len(x) else 0
-    return np.clip(x/top,0,1) if top>1e-8 else np.zeros_like(x)
+    positive=x[np.isfinite(x)&(x>1e-8)]
+    top=np.percentile(positive,90) if len(positive) else 0
+    return np.clip(np.nan_to_num(x)/top,0,1) if top>1e-8 else np.zeros_like(x)
+
+
+def bursts(x, seconds=12):
+    # Compare a moment with its recent baseline, rather than rewarding constant loudness.
+    x=np.asarray(x,dtype=float)
+    ends=np.arange(len(x)); starts=np.maximum(0,ends-seconds)
+    sums=np.r_[0.,np.cumsum(x)]
+    baseline=(sums[ends]-sums[starts])/np.maximum(1,ends-starts)
+    if len(x): baseline[0]=x[0]
+    return norm(np.maximum(0,x-baseline))
 
 
 def analyze(p, duration, audio, segments, heat):
@@ -95,37 +107,80 @@ def analyze(p, duration, audio, segments, heat):
             for j in range(n):
                 a=np.frombuffer(wav.readframes(16000),dtype=np.int16).astype(float)/32768
                 if len(a): energy[j]=np.sqrt(np.mean(a*a))
-    speech=np.zeros(n); hooks=np.zeros(n); replay=np.zeros(n)
-    hook_re=r'\b(wait|why|how|actually|but|never|best|first|finally|look|really|secret|imagine|because|wow|what if)\b'
+    speech=np.zeros(n); hooks=np.zeros(n); payoff=np.zeros(n); replay=np.zeros(n)
+    hook_re=re.compile(r"\b(wait|why|how|what if|watch this|look at|you won't believe|guess what|listen|hold on|no way|imagine|did you|what happened|are you serious)\b",re.I)
+    payoff_re=re.compile(r"\b(no way|oh my god|oh my gosh|that's crazy|that's insane|wow|finally|actually|i did it|we did it|got it|let's go|hilarious|unbelievable|what just happened|are you kidding|plot twist)\b",re.I)
+    filler_re=re.compile(r"^(uh|um|okay|yeah|like|so|alright|you know)[.!?, ]*$",re.I)
     for s in segments:
         a=max(0,int(s['start'])); b=min(n,max(a+1,math.ceil(s['end'])))
-        speech[a:b]=min(1,len(s['text'].split())/max(1,s['end']-s['start'])/3)
-        hooks[a:b]=min(1,(len(re.findall(hook_re,s['text'].lower()))+s['text'].count('?')+s['text'].count('!'))/2)
+        if a>=n or b<=a: continue
+        text=s['text'].strip()
+        density=min(1,len(text.split())/max(.5,s['end']-s['start'])/3)
+        speech[a:b]=np.maximum(speech[a:b],density*(.2 if filler_re.fullmatch(text) else 1.))
+        # Hooks matter most when they begin a segment; reactions can occur later.
+        strength=min(1.,.55*len(hook_re.findall(text))+.25*text.count('?'))
+        hooks[a:min(b,a+3)]=np.maximum(hooks[a:min(b,a+3)],strength)
+        reaction=min(1.,.65*len(payoff_re.findall(text))+.25*text.count('!'))
+        payoff[a:b]=np.maximum(payoff[a:b],reaction)
     for h in heat:
         try:
-            a=max(0,int(h['start_time'])); b=min(n,math.ceil(h['end_time'])); replay[a:b]=np.maximum(replay[a:b],float(h['value']))
-        except (KeyError,TypeError,ValueError): continue
-    signals={'motion':norm(motion),'audio':norm(energy),'speech':speech,'hooks':hooks,'replay':replay}
-    weights={'motion':.20,'audio':.20,'speech':.35,'hooks':.25,'replay':0}
-    if replay.max()>0: weights={'motion':.10,'audio':.10,'speech':.15,'hooks':.10,'replay':.55}
+            a=max(0,int(h['start_time'])); b=min(n,math.ceil(h['end_time']))
+            replay[a:b]=np.maximum(replay[a:b],float(np.clip(h['value'],0,1)))
+        except (KeyError,TypeError,ValueError,OverflowError): continue
+    signals={'motion':norm(motion),'audio':norm(energy),'speech':speech,'hooks':hooks,'replay':replay,
+             'reaction':payoff,'audio_burst':bursts(energy),'motion_burst':bursts(motion)}
+    weights={'motion':.08,'audio':.07,'speech':.19,'hooks':.15,'replay':0.,
+             'reaction':.21,'audio_burst':.18,'motion_burst':.12}
+    if replay.max()>0:
+        weights={k:v*.50 for k,v in weights.items()}
+        weights['replay']=.50
+    if not segments:
+        weights={k:v for k,v in weights.items()}
+        for k in ('speech','hooks','reaction'): weights[k]=0.
+        total=sum(weights.values()); weights={k:v/total for k,v in weights.items()}
     score=sum(signals[k]*v for k,v in weights.items())
     return score,faces,signals,weights
 
 
-def pick(score,duration,length,count,segments):
-    length=min(duration,length); candidates=[]
-    starts=set(float(x) for x in range(0,max(1,int(duration-length)+1),2)); starts.add(max(0,duration-length))
-    starts.update(max(0,min(duration-length,float(s['start']))) for s in segments)
+def pick(score,duration,length,count,segments,signals=None):
+    """Prefer an engaging opening, sustained interest and a satisfying payoff."""
+    length=min(duration,length); last=max(0.,duration-length); candidates=[]
+    starts={float(x) for x in range(0,max(1,int(last)+1),2)}
+    starts.update((0.,last))
+    # Try natural speech starts as well as positions just before unusually strong events.
+    starts.update(max(0.,min(last,float(s['start'])-.15)) for s in segments)
+    peaks=np.flatnonzero((score>=np.r_[0.,score[:-1]])&(score>=np.r_[score[1:],0.])&(score>0))
+    for t in peaks:
+        starts.add(max(0.,min(last,float(t)-min(2.,length*.15))))
+        starts.add(max(0.,min(last,float(t)-length*.65)))
+    ordered=sorted((float(s['start']),float(s['end'])) for s in segments)
+    begins=[a for a,b in ordered]; ends=np.maximum.accumulate([b for a,b in ordered]) if ordered else []
+    def cut(t):
+        i=bisect_right(begins,t-.25)-1
+        return i>=0 and ends[i]>t+.25
+    signals=signals or {}
+    speech=signals.get('speech',np.zeros_like(score))
+    hooks=signals.get('hooks',np.zeros_like(score))
+    reaction=signals.get('reaction',np.zeros_like(score))
+    audio=signals.get('audio_burst',np.zeros_like(score))
+    motion=signals.get('motion_burst',np.zeros_like(score))
+    replay=signals.get('replay',np.zeros_like(score))
     for a in starts:
-        b=min(duration,a+length); chunk=score[int(a):max(int(a)+1,math.ceil(b))]
-        value=.65*float(chunk.mean())+.35*float(np.percentile(chunk,90))
-        # Penalize cutting in the middle of a sentence.
-        if any(s['start']+.3<a<s['end']-.3 for s in segments): value-=.08
-        if any(s['start']+.3<b<s['end']-.3 for s in segments): value-=.05
-        candidates.append((value,a,b))
+        b=min(duration,a+length); i=int(a); j=max(i+1,math.ceil(b)); chunk=score[i:j]
+        if not len(chunk): continue
+        opening=min(j,i+3); later=min(j-1,i+max(1,int(length*.35)))
+        hook=max(float(hooks[i:opening].max()),float(audio[i:opening].max())*.65,float(motion[i:opening].max())*.65)
+        payoff=max(float(reaction[later:j].max()),float(audio[later:j].max())*.75,float(motion[later:j].max())*.65)
+        opening_score=float(chunk[:max(1,opening-i)].mean())
+        mean=float(chunk.mean()); peak=float(np.percentile(chunk,90))
+        dead=float(np.mean((speech[i:j]<.05)&(chunk<.04))) if segments else float(np.mean(chunk<.04))
+        value=.40*mean+.23*peak+.12*opening_score+.11*hook+.10*payoff+.04*float(replay[i:j].max())-.13*dead
+        if cut(a): value-=.09
+        if cut(b): value-=.06
+        candidates.append((max(0.,min(1.,value)),a,b))
     chosen=[]
-    for value,a,b in sorted(candidates,reverse=True):
-        if any(max(0,min(b,y)-max(a,x))>.20*length for _,x,y in chosen): continue
+    for value,a,b in sorted(candidates,key=lambda x:(-x[0],x[1])):
+        if any(max(0,min(b,y)-max(a,x))>.12*length for _,x,y in chosen): continue
         chosen.append((value,a,b))
         if len(chosen)>=count: break
     return chosen
@@ -200,8 +255,9 @@ def main():
         if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
         score,faces,signals,weights=analyze(p,duration,audio,segments,heat)
         print('Replay data available.' if weights['replay'] else 'No replay data available; using content signals.',flush=True)
-        chosen=pick(score,duration,args.length,args.count,segments); width,height=(1080,1920) if args.quality=='1080' else (720,1280)
-        report={'duration':duration,'weights':weights,'transcript':segments,'clips':[]}
+        print('Ranking highlights by opening hook, reactions, activity bursts, replay and clean boundaries...',flush=True)
+        chosen=pick(score,duration,args.length,args.count,segments,signals); width,height=(1080,1920) if args.quality=='1080' else (720,1280)
+        report={'duration':duration,'ranking':'highlight-v2','weights':weights,'transcript':segments,'clips':[]}
         for i,(value,a,b) in enumerate(chosen,1):
             target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
             render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom)
