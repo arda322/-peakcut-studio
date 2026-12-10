@@ -102,19 +102,35 @@ def deliver_message(msg):
     except Exception:
         raise Problem('Email delivery failed. Contact the studio owner.',503)
 
-def support_ready():
-    try: email_value(os.getenv('PEAKCUT_SUPPORT_EMAIL',''))
-    except Problem: return False
-    return mail_ready()
+# Private support inbox. Independent of mail and ordinary studio accounts.
+SUPPORT_KEY=DATA/'support-admin.key'
+def support_key():
+    try:
+        fd=os.open(SUPPORT_KEY,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,'w') as f: f.write(secrets.token_urlsafe(32))
+    except FileExistsError: pass
+    SUPPORT_KEY.chmod(0o600)
+    key=SUPPORT_KEY.read_text().strip()
+    if len(key)<32: raise RuntimeError('Invalid support admin key')
+    return key
+
+with db() as con:
+    con.execute('CREATE TABLE IF NOT EXISTS support_reports(id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0)')
+support_key()
+
+def support_ready(): return True
+
+def support_json(handler):
+    size=int(handler.headers.get('Content-Length','0'))
+    if not 1<=size<=12000 or not handler.headers.get('Content-Type','').startswith('application/json'):
+        raise Problem('Invalid report request.')
+    data=json.loads(handler.rfile.read(size))
+    if not isinstance(data,dict): raise Problem('Invalid report request.')
+    return data
 
 def submit_support(handler):
     try:
-        if not support_ready(): raise Problem('Bug report email delivery is not configured yet.',503)
-        size=int(handler.headers.get('Content-Length','0'))
-        if not 1<=size<=12000 or not handler.headers.get('Content-Type','').startswith('application/json'):
-            raise Problem('Invalid report request.')
-        data=json.loads(handler.rfile.read(size))
-        if not isinstance(data,dict): raise Problem('Invalid report request.')
+        data=support_json(handler)
         category=data.get('category')
         categories={'upload':'Upload','render':'Video generation','captions':'Captions / language','account':'Sign-in','design':'Website / design','other':'Other'}
         if not isinstance(category,str) or category not in categories: raise Problem('Choose a problem category.')
@@ -122,17 +138,38 @@ def submit_support(handler):
         if not isinstance(report,str) or not 10<=len(report.strip())<=2000: raise Problem('Describe the problem in 10–2000 characters.')
         limit('support-minute',3,60)
         limit('support-hour',12,3600)
-        msg=EmailMessage()
-        msg['From']=os.environ['PEAKCUT_SMTP_FROM']
-        msg['To']=email_value(os.environ['PEAKCUT_SUPPORT_EMAIL'])
-        msg['Subject']='PeakCut Studio bug report'
-        msg.set_content('Category: '+categories[category]+'\n\nUser-submitted description (unverified):\n'+report.strip())
-        deliver_message(msg)
+        with db() as con:
+            con.execute('BEGIN IMMEDIATE')
+            con.execute('DELETE FROM support_reports WHERE created<?',(int(time.time())-90*86400,))
+            if con.execute('SELECT COUNT(*) FROM support_reports').fetchone()[0]>=1000:
+                raise Problem('The report inbox is full. Try again later.',503)
+            con.execute('INSERT INTO support_reports(created,category,description) VALUES(?,?,?)',(int(time.time()),categories[category],report.strip()))
         return handler.reply(200,{'ok':True})
     except Problem as exc: return handler.reply(exc.status,{'error':str(exc)})
     except (ValueError,TypeError,UnicodeError): return handler.reply(400,{'error':'Invalid report request.'})
-    except Exception: return handler.reply(503,{'error':'Unable to deliver report. Try again later.'})
+    except Exception: return handler.reply(503,{'error':'Unable to save report. Try again later.'})
 
+def support_admin(handler):
+    try:
+        data=support_json(handler)
+        limit('support-admin-attempt',30,300)
+        key=data.get('key')
+        if not isinstance(key,str) or len(key)>128 or not secrets.compare_digest(key.encode(),support_key().encode()):
+            raise Problem('Incorrect admin access code.',403)
+        action=data.get('action','list')
+        with db() as con:
+            con.execute('DELETE FROM support_reports WHERE created<?',(int(time.time())-90*86400,))
+            if action in ('review','delete'):
+                report_id=data.get('id')
+                if type(report_id)!=int or report_id<1: raise Problem('Invalid report.')
+                if action=='review': con.execute('UPDATE support_reports SET reviewed=1 WHERE id=?',(report_id,))
+                else: con.execute('DELETE FROM support_reports WHERE id=?',(report_id,))
+            elif action!='list': raise Problem('Unknown admin action.')
+            rows=con.execute('SELECT id,created,category,description,reviewed FROM support_reports ORDER BY reviewed ASC,id DESC LIMIT 1000').fetchall()
+        return handler.reply(200,{'reports':[dict(row) for row in rows]})
+    except Problem as exc: return handler.reply(exc.status,{'error':str(exc)})
+    except (ValueError,TypeError,UnicodeError): return handler.reply(400,{'error':'Invalid inbox request.'})
+    except Exception: return handler.reply(503,{'error':'Unable to open report inbox.'})
 
 def request_code(email,purpose):
     if not mail_ready(): raise Problem('Email delivery has not been configured by the studio owner.',503)
