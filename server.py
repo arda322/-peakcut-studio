@@ -73,6 +73,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
+        if u.path=='/api/support': return self.reply(200,{'configured':accounts.support_ready()})
         if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'social_providers':social_auth.providers()})
         if u.path=='/api/account/oauth/callback': return social_auth.callback(self,q)
         if u.path=='/api/account/oauth/google': return social_auth.start(self,'google')
@@ -145,6 +146,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
+        if u.path=='/api/support': return accounts.submit_support(self)
         if u.path.startswith('/api/account/'):
             self._account_cookie=None
             return accounts.post(self,u.path.rsplit('/',1)[-1],LAN)
