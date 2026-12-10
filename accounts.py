@@ -3,6 +3,7 @@ import hashlib,hmac,json,os,re,secrets,smtplib,sqlite3,ssl,time
 from contextlib import contextmanager
 from email.message import EmailMessage
 from http.cookies import SimpleCookie
+from urllib.parse import urlsplit,parse_qs
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -116,7 +117,23 @@ def support_key():
 
 with db() as con:
     con.execute('CREATE TABLE IF NOT EXISTS support_reports(id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0)')
+    if 'video_url' not in {row['name'] for row in con.execute('PRAGMA table_info(support_reports)')}:
+        con.execute("ALTER TABLE support_reports ADD COLUMN video_url TEXT NOT NULL DEFAULT ''")
 support_key()
+
+def support_video_url(raw):
+    if not isinstance(raw,str) or len(raw)>1000: raise Problem('Enter a valid public YouTube video link.')
+    if not raw.strip(): return ''
+    u=urlsplit(raw.strip())
+    if u.scheme!='https' or u.username or u.password or u.port or u.hostname not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'):
+        raise Problem('Enter a public HTTPS YouTube video link.')
+    if u.hostname=='youtu.be': vid=u.path.strip('/')
+    elif u.path=='/watch': vid=parse_qs(u.query).get('v',[''])[0]
+    else:
+        match=re.fullmatch(r'/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})/?',u.path)
+        vid=match.group(1) if match else ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid): raise Problem('Enter a valid public YouTube video link.')
+    return 'https://www.youtube.com/watch?v='+vid
 
 def support_ready(): return True
 
@@ -136,6 +153,7 @@ def submit_support(handler):
         if not isinstance(category,str) or category not in categories: raise Problem('Choose a problem category.')
         report=data.get('report')
         if not isinstance(report,str) or not 10<=len(report.strip())<=2000: raise Problem('Describe the problem in 10–2000 characters.')
+        video_url=support_video_url(data.get('video_url',''))
         limit('support-minute',3,60)
         limit('support-hour',12,3600)
         with db() as con:
@@ -143,7 +161,7 @@ def submit_support(handler):
             con.execute('DELETE FROM support_reports WHERE created<?',(int(time.time())-90*86400,))
             if con.execute('SELECT COUNT(*) FROM support_reports').fetchone()[0]>=1000:
                 raise Problem('The report inbox is full. Try again later.',503)
-            con.execute('INSERT INTO support_reports(created,category,description) VALUES(?,?,?)',(int(time.time()),categories[category],report.strip()))
+            con.execute('INSERT INTO support_reports(created,category,description,video_url) VALUES(?,?,?,?)',(int(time.time()),categories[category],report.strip(),video_url))
         return handler.reply(200,{'ok':True})
     except Problem as exc: return handler.reply(exc.status,{'error':str(exc)})
     except (ValueError,TypeError,UnicodeError): return handler.reply(400,{'error':'Invalid report request.'})
@@ -165,7 +183,7 @@ def support_admin(handler):
                 if action=='review': con.execute('UPDATE support_reports SET reviewed=1 WHERE id=?',(report_id,))
                 else: con.execute('DELETE FROM support_reports WHERE id=?',(report_id,))
             elif action!='list': raise Problem('Unknown admin action.')
-            rows=con.execute('SELECT id,created,category,description,reviewed FROM support_reports ORDER BY reviewed ASC,id DESC LIMIT 1000').fetchall()
+            rows=con.execute('SELECT id,created,category,description,reviewed,video_url FROM support_reports ORDER BY reviewed ASC,id DESC LIMIT 1000').fetchall()
         return handler.reply(200,{'reports':[dict(row) for row in rows]})
     except Problem as exc: return handler.reply(exc.status,{'error':str(exc)})
     except (ValueError,TypeError,UnicodeError): return handler.reply(400,{'error':'Invalid inbox request.'})
