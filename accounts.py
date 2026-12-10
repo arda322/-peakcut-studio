@@ -86,6 +86,9 @@ def send_code(email,code,purpose):
     msg['Subject']='PeakCut Studio verification code'
     action='create your account' if purpose=='signup' else 'recover your account'
     msg.set_content(f'Your PeakCut Studio code to {action} is {code}.\nIt expires in 10 minutes and can be used once.\nDo not share it. If you did not request this code, ignore this email.')
+    deliver_message(msg)
+
+def deliver_message(msg):
     host=os.environ['PEAKCUT_SMTP_HOST']; port=int(os.getenv('PEAKCUT_SMTP_PORT','465'))
     ctx=ssl.create_default_context()
     try:
@@ -98,6 +101,38 @@ def send_code(email,code,purpose):
                 smtp.login(os.environ['PEAKCUT_SMTP_USER'],os.environ['PEAKCUT_SMTP_PASSWORD']); smtp.send_message(msg)
     except Exception:
         raise Problem('Email delivery failed. Contact the studio owner.',503)
+
+def support_ready():
+    try: email_value(os.getenv('PEAKCUT_SUPPORT_EMAIL',''))
+    except Problem: return False
+    return mail_ready()
+
+def submit_support(handler):
+    try:
+        if not support_ready(): raise Problem('Bug report email delivery is not configured yet.',503)
+        size=int(handler.headers.get('Content-Length','0'))
+        if not 1<=size<=12000 or not handler.headers.get('Content-Type','').startswith('application/json'):
+            raise Problem('Invalid report request.')
+        data=json.loads(handler.rfile.read(size))
+        if not isinstance(data,dict): raise Problem('Invalid report request.')
+        category=data.get('category')
+        categories={'upload':'Upload','render':'Video generation','captions':'Captions / language','account':'Sign-in','design':'Website / design','other':'Other'}
+        if not isinstance(category,str) or category not in categories: raise Problem('Choose a problem category.')
+        report=data.get('report')
+        if not isinstance(report,str) or not 10<=len(report.strip())<=2000: raise Problem('Describe the problem in 10–2000 characters.')
+        limit('support-minute',3,60)
+        limit('support-hour',12,3600)
+        msg=EmailMessage()
+        msg['From']=os.environ['PEAKCUT_SMTP_FROM']
+        msg['To']=email_value(os.environ['PEAKCUT_SUPPORT_EMAIL'])
+        msg['Subject']='PeakCut Studio bug report'
+        msg.set_content('Category: '+categories[category]+'\n\nUser-submitted description (unverified):\n'+report.strip())
+        deliver_message(msg)
+        return handler.reply(200,{'ok':True})
+    except Problem as exc: return handler.reply(exc.status,{'error':str(exc)})
+    except (ValueError,TypeError,UnicodeError): return handler.reply(400,{'error':'Invalid report request.'})
+    except Exception: return handler.reply(503,{'error':'Unable to deliver report. Try again later.'})
+
 
 def request_code(email,purpose):
     if not mail_ready(): raise Problem('Email delivery has not been configured by the studio owner.',503)
