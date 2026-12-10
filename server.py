@@ -147,6 +147,7 @@ class H(BaseHTTPRequestHandler):
         if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
         if u.path=='/api/support': return accounts.submit_support(self)
+        if u.path=='/api/support/admin': return accounts.support_admin(self)
         if u.path.startswith('/api/account/'):
             self._account_cookie=None
             return accounts.post(self,u.path.rsplit('/',1)[-1],LAN)
