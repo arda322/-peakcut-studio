@@ -14,7 +14,7 @@ Required environment variables:
 - PEAKCUT_SMTP_PASSWORD: provider-issued SMTP credential
 - PEAKCUT_SMTP_FROM: authorized sender email address
 
-The provider must allow the sender and outbound delivery from the host. If SMTP is unavailable, use an appropriate supported relay. Email signup and password recovery are disabled until settings are present. Verification codes expire after 10 minutes; old passwords are never sent by email.
+The provider must allow the sender and outbound delivery from the host. If SMTP is unavailable, use an appropriate supported relay. Private email signup does not require a verification code or SMTP setup. Email ownership is not verified at signup; use only an address you own. Password recovery requires SMTP settings. Do not use unverified signup for a public service. Verification codes expire after 10 minutes; old passwords are never sent by email.
 
 ## Google, YouTube and Apple
 
