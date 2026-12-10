@@ -1,6 +1,7 @@
 """Private single-user PeakCut server."""
 import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time
 import accounts
+import social_auth
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
@@ -71,10 +72,13 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
-        if u.path=='/api/account': return accounts.status(self)
+        if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'social_providers':social_auth.providers()})
+        if u.path=='/api/account/oauth/callback': return social_auth.callback(self,q)
+        if u.path=='/api/account/oauth/google': return social_auth.start(self,'google')
+        if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
