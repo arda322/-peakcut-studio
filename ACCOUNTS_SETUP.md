@@ -42,3 +42,7 @@ Reload/restart the Codespace so the environment variables are available, then ru
 ## Data and scope
 
 Account records, password hashes, recovery secrets and session records are stored under jobs/accounts/ (ignored by Git). Do not commit or share that directory. A server restart keeps these records; deleting the Codespace can delete them. Use secure storage and backups if needed. Signing out of an account does not revoke the separate private studio access cookie. Before any public deployment, replace the single-user architecture with a professionally reviewed multi-tenant backend and appropriate privacy, security and retention controls.
+
+## Private bug reports
+
+Set PEAKCUT_SUPPORT_EMAIL as a private Codespaces secret containing the studio support inbox. Do not put a personal email address in the public HTML or repository. Configure the SMTP settings above with an authorized sender and restart the Codespace to load the secrets. The Report a problem form sends only the category and submitted description to this fixed inbox; it does not attach account information, video files or logs. Do not include sensitive information. Reports are rate limited. If delivery is unavailable, the interface displays an error rather than claiming success. Test delivery privately with a non-sensitive sample report. Keep the Codespace private.
