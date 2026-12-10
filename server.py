@@ -70,7 +70,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
@@ -143,7 +143,10 @@ class H(BaseHTTPRequestHandler):
             q={k:v[0] for k,v in parse_qs(u.query).items()}; size=int(self.headers.get('Content-Length','0'))
             q.setdefault('layout','fit')
             for k,default in [('edit_style','normal'),('camera_position','auto'),('camera_size','25'),('camera_shape','wide'),('screen_framing','fill'),('screen_anchor','center')]: q.setdefault(k,default)
-            allowed={'edit_style':('normal','streamer'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'count':('1','3','5'),'length':('5','15','30','45','60'),'quality':('720','1080'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('url','upload'),'authorized':('1',)}
+            allowed={'edit_style':('normal','streamer'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'count':('1','3','5'),'quality':('720','1080'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('url','upload'),'authorized':('1',)}
+            length=q.get('length','30')
+            if length!='auto' and (not re.fullmatch(r'[0-9]{1,3}',length) or not 3<=int(length)<=180): raise ValueError('Choose auto length or 3–180 seconds.')
+            q['length']=length
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
             if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
             if q['mode']=='url' and size>4096: raise ValueError('URL too long.')
