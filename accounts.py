@@ -170,10 +170,10 @@ def post(handler,path,secure):
         if not isinstance(data,dict): raise Problem('Invalid account request.')
         if path=='logout':
             end_session(handler); cookie(handler,secure=secure); return handler.reply(200,{'ok':True})
-        if path not in ('signup-code','signup','login','reset-code','reset'): raise Problem('Unknown account action.',404)
+        if path not in ('signup','login','reset-code','reset'): raise Problem('Unknown account action.',404)
         email=email_value(data.get('email'))
-        if path in ('signup-code','reset-code'):
-            request_code(email,'signup' if path=='signup-code' else 'reset')
+        if path=='reset-code':
+            request_code(email,'reset')
             return handler.reply(200,{'ok':True,'message':'If this address is eligible, a verification code will be emailed.'})
         password=password_value(data.get('password'))
         if path=='login':
@@ -183,7 +183,11 @@ def post(handler,path,secure):
             if not row or not hmac.compare_digest(hashed,row['password']): raise Problem('Email or password is incorrect.',401)
         else:
             name=display_name(data.get('name')) if path=='signup' else None
-            consume_code(email,'signup' if path=='signup' else 'reset',data.get('code'))
+            if path=='signup':
+                # Private studio only: the email is not verified at signup.
+                limit('signup-global',20,3600); limit('signup:'+email,5,3600)
+            else:
+                consume_code(email,'reset',data.get('code'))
             salt=secrets.token_hex(16); hashed=password_hash(password,salt)
             with db() as con:
                 if path=='signup':
