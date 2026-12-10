@@ -314,7 +314,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                         f"pad={width}:{bottom}:(ow-iw)/2:(oh-ih)/2:color=0x101018")
             else:
                 # Portrait fill necessarily removes some sides of a wide screen.
-                screen=(f"scale={width}:{bottom}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
+                screen=(f"scale={math.ceil(width*1.05/2)*2}:{math.ceil(bottom*1.05/2)*2}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
                         f"crop={width}:{bottom}:'(iw-ow)*{anchor_x}':(ih-oh)/2")
             vf=(f"[0:v:0]fps={fps},split=2[cam][game];"
                 f"[cam]crop={cw}:{ch}:{x}:{y},scale={width}:{top}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,"
