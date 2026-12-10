@@ -1,5 +1,6 @@
 """Private single-user PeakCut server."""
 import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time
+import accounts
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
@@ -28,7 +29,9 @@ class H(BaseHTTPRequestHandler):
     def reply(self,n,d):
         b=json.dumps(d).encode()
         try:
-            self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+            self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff');
+            if getattr(self,'_account_cookie',None): self.send_header('Set-Cookie',self._account_cookie)
+            self.end_headers(); self.wfile.write(b)
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
             # A lost response must not roll back an accepted upload or job.
             pass
@@ -68,9 +71,10 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
+        if u.path=='/api/account': return accounts.status(self)
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
@@ -136,6 +140,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
+        if u.path.startswith('/api/account/'):
+            self._account_cookie=None
+            return accounts.post(self,u.path.rsplit('/',1)[-1],LAN)
         m=re.fullmatch(r'/api/uploads/([a-f0-9]{32})/(chunk|finish|cancel)',u.path)
         if m: return self.upload_part(m[1],m[2],parse_qs(u.query))
         if u.path!='/api/jobs': return self.reply(404,{'error':'Not found'})
