@@ -79,8 +79,8 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/account/oauth/google': return social_auth.start(self,'google')
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
-            missing=[n for n in ('numpy','cv2','faster_whisper','yt_dlp') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
@@ -159,7 +159,7 @@ class H(BaseHTTPRequestHandler):
             q.setdefault('layout','fit')
             q.setdefault('language','auto')
             for k,default in [('edit_style','normal'),('camera_position','auto'),('camera_size','25'),('camera_shape','wide'),('screen_framing','fill'),('screen_anchor','center')]: q.setdefault(k,default)
-            allowed={'language':('auto','af','am','ar','as','az','ba','be','bg','bn','bo','br','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fo','fr','gl','gu','ha','haw','he','hi','hr','ht','hu','hy','id','is','it','ja','jw','ka','kk','km','kn','ko','la','lb','ln','lo','lt','lv','mg','mi','mk','ml','mn','mr','ms','mt','my','ne','nl','nn','no','oc','pa','pl','ps','pt','ro','ru','sa','sd','si','sk','sl','sn','so','sq','sr','su','sv','sw','ta','te','tg','th','tk','tl','tr','tt','uk','ur','uz','vi','yi','yo','zh'),'edit_style':('normal','streamer'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'quality':('720','1080'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('url','upload'),'authorized':('1',)}
+            allowed={'language':('auto','af','am','ar','as','az','ba','be','bg','bn','bo','br','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fo','fr','gl','gu','ha','haw','he','hi','hr','ht','hu','hy','id','is','it','ja','jw','ka','kk','km','kn','ko','la','lb','ln','lo','lt','lv','mg','mi','mk','ml','mn','mr','ms','mt','my','ne','nl','nn','no','oc','pa','pl','ps','pt','ro','ru','sa','sd','si','sk','sl','sn','so','sq','sr','su','sv','sw','ta','te','tg','th','tk','tl','tr','tt','uk','ur','uz','vi','yi','yo','zh'),'edit_style':('normal','streamer'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'quality':('720','1080'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('upload',),'authorized':('1',)}
             count=q.get('count','1')
             if not re.fullmatch(r'[0-9]{1,2}',count) or not 1<=int(count)<=20: raise ValueError('Choose between 1 and 20 clips.')
             q['count']=str(int(count))
@@ -168,8 +168,7 @@ class H(BaseHTTPRequestHandler):
             q['length']=length
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
             if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
-            if q['mode']=='url' and size>4096: raise ValueError('URL too long.')
-            chunked=q['mode']=='upload' and q.get('chunked')=='1'
+            chunked=q.get('chunked')=='1'
             if chunked:
                 total=int(q.get('total','0'))
                 if not 0<total<=2*1024**3 or size>16: raise ValueError('Upload must be between 1 byte and 2 GB.')
@@ -192,19 +191,12 @@ class H(BaseHTTPRequestHandler):
                     (folder/'source.video').touch()
                     uploads[j]={'total':total,'settings':q,'updated':time.monotonic()}
             if chunked: return self.reply(201,{'id':j,'received':0})
-            if q['mode']=='url':
-                v=urlparse(self.rfile.read(size).decode().strip()); h=v.hostname
-                if v.scheme not in ('http','https') or h not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'): raise ValueError('Enter a YouTube video URL or upload a file.')
-                vid=v.path.strip('/').split('/')[0] if h=='youtu.be' else (v.path.split('/')[2] if re.match(r'^/(shorts|live|embed)/[^/]+',v.path) else parse_qs(v.query).get('v',[''])[0])
-                if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid): raise ValueError('Invalid video ID.')
-                src='https://www.youtube.com/watch?v='+vid
-            else:
-                src=folder/'source.video'; left=size
-                with src.open('wb') as f:
-                    while left:
-                        b=self.rfile.read(min(left,1048576))
-                        if not b: raise ValueError('Upload interrupted')
-                        f.write(b); left-=len(b)
+            src=folder/'source.video'; left=size
+            with src.open('wb') as f:
+                while left:
+                    b=self.rfile.read(min(left,1048576))
+                    if not b: raise ValueError('Upload interrupted')
+                    f.write(b); left-=len(b)
             threading.Thread(target=work,args=(j,src,q),daemon=True).start(); self.reply(202,{'id':j})
         except Exception as e:
             if j: uploads.pop(j,None); jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
