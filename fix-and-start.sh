@@ -26,7 +26,7 @@ if ! check; then
     "$PY" -m pip install -r requirements.txt
     check
 fi
-"$PY" -m py_compile peakcut.py server.py
+"$PY" -m py_compile peakcut.py server.py accounts.py social_auth.py
 grep -q 'm.transcribe(samples' peakcut.py
 grep -q 'stable-1' server.py
 echo "Starting website. Whisper model downloads only when you request captions."
