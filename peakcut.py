@@ -80,7 +80,7 @@ def bursts(x, seconds=12):
 
 
 def analyze(p, duration, audio, segments, heat, layout='fit'):
-    n=max(1,math.ceil(duration)); motion=np.zeros(n); faces=np.full(n,np.nan)
+    n=max(1,math.ceil(duration)); motion=np.zeros(n); screen_motion=np.zeros(n); faces=np.full(n,np.nan)
     print('Scanning video frames, audio energy and replay data...',flush=True)
     # Face tracking is optional; a broken OpenCV install must not block editing.
     prev=None
@@ -104,7 +104,9 @@ def analyze(p, duration, audio, segments, heat, layout='fit'):
             if len(b)!=192*108: break
             frame=np.frombuffer(b,dtype=np.uint8).reshape(108,192); sec=min(n-1,i)
             if prev is not None:
-                motion[sec]=max(motion[sec],float(np.abs(frame.astype(np.int16)-prev.astype(np.int16)).mean()))
+                delta=np.abs(frame.astype(np.int16)-prev.astype(np.int16))
+                motion[sec]=max(motion[sec],float(delta.mean()))
+                screen_motion[sec]=max(screen_motion[sec],float(delta[18:90,40:152].mean()))
             if detector is not None and i%5==0:
                 try:
                     found=detector.detectMultiScale(frame,scaleFactor=1.15,minNeighbors=5,minSize=(15,15))
@@ -146,7 +148,8 @@ def analyze(p, duration, audio, segments, heat, layout='fit'):
             replay[a:b]=np.maximum(replay[a:b],float(np.clip(h['value'],0,1)))
         except (KeyError,TypeError,ValueError,OverflowError): continue
     signals={'motion':norm(motion),'audio':norm(energy),'speech':speech,'hooks':hooks,'replay':replay,
-             'reaction':payoff,'audio_burst':bursts(energy),'motion_burst':bursts(motion)}
+             'reaction':payoff,'audio_burst':bursts(energy),'motion_burst':bursts(motion),
+             'screen_change':bursts(screen_motion,5)*np.clip(screen_motion/18.,0.,1.)}
     weights={'motion':.08,'audio':.07,'speech':.19,'hooks':.15,'replay':0.,
              'reaction':.21,'audio_burst':.18,'motion_burst':.12}
     if replay.max()>0:
@@ -243,6 +246,93 @@ def pick_auto(score,duration,count,segments,signals):
         if any(max(0.,min(b,y)-max(a,x))>.12*min(b-a,y-x) for _,x,y in chosen): continue
         chosen.append((value,a,b))
         if len(chosen)>=count: break
+    return chosen
+
+
+
+def pick_reactions(score,duration,length,count,segments,signals):
+    """Prioritize reaction beginnings over arbitrary highlight windows.
+
+    The selected mode assumes the uploader supplied the streamer's footage;
+    it does not identify a speaker or guarantee the exact playback boundary.
+    """
+    n=len(score)
+    if not n or duration<=0: return []
+    audio=np.asarray(signals.get('audio_burst',np.zeros(n)))
+    screen=np.asarray(signals.get('screen_change',np.zeros(n)))
+    speech=np.asarray(signals.get('speech',np.zeros(n)))
+    reaction=np.asarray(signals.get('reaction',np.zeros(n)))
+    cue=re.compile(r"\b(?:watch this|look at (?:this|that)|let(?:'s| us) (?:watch|see)|play (?:it|this)|what (?:is|was) that|what the|hold on|wait(?: a minute)?|no way|oh my (?:god|gosh)|are you (?:serious|kidding)|that's (?:crazy|insane|wild)|bro|yo|wow)\b",re.I)
+    playback_cue=re.compile(r"\b(?:watch this|look at (?:this|that)|let(?:'s| us) (?:watch|see)|play (?:it|this))\b",re.I)
+    candidates=[]
+    def add(t,confidence,backtrack=True):
+        if not 0<=t<duration: return
+        i=min(n-1,max(0,int(t)))
+        if backtrack:
+            # A new screen scene immediately before the reaction may be the
+            # actual start of the clip being watched. Don't rewind far.
+            recent=[k for k in range(max(1,i-3),i+1) if screen[k]>=.62]
+            if recent: t=min(t,float(max(recent)))
+        a=max(0.,t-.18)
+        j=min(n-1,int(a))
+        ahead=min(n,i+5)
+        strength=.52*confidence+.20*float(audio[i:ahead].max())+.17*float(screen[j:ahead].max())+.11*float(reaction[i:ahead].max())
+        candidates.append((strength,a))
+    for s in segments:
+        text=s.get('text','')
+        words=s.get('words') or []
+        for m in cue.finditer(text):
+            idx=len(text[:m.start()].split())
+            t=float(words[min(idx,len(words)-1)]['start']) if words else float(s['start'])
+            # Preserve the start of short reaction sentences, not the middle.
+            if t-float(s['start'])<=1.8: t=float(s['start'])
+            opening=bool(playback_cue.fullmatch(m.group()))
+            confidence=.95 if opening else (.60 if m.group().lower() in ('bro','yo') else .85)
+            add(t,confidence,not opening)
+    for i in range(n):
+        recent_audio=float(audio[max(0,i-3):i].max()) if i else 0.
+        recent_screen=float(screen[max(0,i-3):i].max()) if i else 0.
+        ahead=min(n,i+4)
+        if screen[i]>=.65 and recent_screen<.5 and (float(audio[i:ahead].max())>=.45 or float(speech[i:ahead].max())>=.2):
+            add(float(i),.80,False)
+        elif audio[i]>=.65 and recent_audio<.45:
+            # Useful for a sudden laugh or shout without a recognized phrase.
+            add(float(i),.55)
+    if not candidates:
+        print('No clear reaction onset detected; using general highlight fallback.',flush=True)
+        return pick_auto(score,duration,count,segments,signals) if length=='auto' else pick(score,duration,length,count,segments,signals)
+    ordered=sorted(segments,key=lambda s:float(s['start']))
+    natural=[]
+    for i,s in enumerate(ordered):
+        e=float(s['end'])
+        gap=float(ordered[i+1]['start'])-e if i+1<len(ordered) else duration-e
+        if gap>=.55 or s.get('text','').rstrip().endswith(('.', '!', '?')):
+            natural.append((e,min(1.,max(0.,gap)/1.5)))
+    chosen=[]
+    for value,a in sorted(candidates,key=lambda x:(-x[0],x[1])):
+        remaining=duration-a
+        if remaining<min(3.,duration): continue
+        if length=='auto':
+            limit=min(duration,a+180.)
+            target=min(limit,a+30.)
+            options=[(e+.15,q) for e,q in natural if a+min(12.,remaining)<=e+.15<=limit]
+            if options:
+                def quality(item):
+                    e,q=item
+                    k=min(n,max(1,math.ceil(e)))
+                    before=float(score[max(0,k-3):k].mean())
+                    after=float(score[k:min(n,k+3)].mean()) if k<n else 0.
+                    return .35*q+.20*max(0.,before-after)-.008*abs(e-target)
+                b=max(options,key=quality)[0]
+            else: b=target
+        else:
+            b=min(duration,a+float(length))
+        if any(max(0.,min(b,y)-max(a,x))>.12*min(b-a,y-x) or abs(a-x)<3. for _,x,y in chosen): continue
+        chosen.append((max(0.,min(1.,value)),a,b))
+        if len(chosen)>=count: break
+    if not chosen:
+        print('Reaction cues were too close to the end; using general highlight fallback.',flush=True)
+        return pick_auto(score,duration,count,segments,signals) if length=='auto' else pick(score,duration,length,count,segments,signals)
     return chosen
 
 
@@ -407,7 +497,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                 chain.append('atempo=2'); tempo/=2
             chain.append(f'atempo={tempo:.6f}')
             audio_filters=['-af',','.join(chain)]
-        if edit_style=='streamer':
+        if edit_style in ('streamer','jynxzi'):
             if source_size is None: raise ValueError('Missing source video dimensions')
             (x,y,cw,ch),position,detected=streamer_camera(p,start,end,*source_size,camera_position,camera_size,camera_shape)
             camera_info={'position':position,'detected':detected,'fallback':camera_position=='auto' and not detected,'crop':[x,y,cw,ch]}
@@ -439,7 +529,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                 vf+=(f",scale=w='ceil({width}*({z})/2)*2':h='ceil({height}*({z})/2)*2':eval=frame:flags=fast_bilinear,"
                      f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1")
         if segments: vf+=',ass=captions.ass'
-        if edit_style=='streamer':
+        if edit_style in ('streamer','jynxzi'):
             filters=['-filter_complex_threads','1','-filter_complex',vf+'[outv]','-map','[outv]','-map','0:a:0?']
         else:
             filters=['-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf]
@@ -460,7 +550,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer','jynxzi'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
     if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
     if not args.source: ap.error('A video is required.')
     if args.length!='auto':
@@ -480,25 +570,28 @@ def main():
         audio=None; segments=[]
         if any(s['codec_type']=='audio' for s in streams):
             audio=work/'audio.wav'; run(['ffmpeg','-v','error','-y','-i',p,'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',audio])
-            if not args.no_captions: segments=transcribe(audio,args.model,args.language)
+            if not args.no_captions or args.edit_style=='jynxzi': segments=transcribe(audio,args.model,args.language)
         if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
         video_stream=next(s for s in streams if s['codec_type']=='video'); source_size=(int(video_stream['width']),int(video_stream['height']))
-        if args.edit_style=='streamer':
+        if args.edit_style in ('streamer','jynxzi'):
             # Rotation metadata can change the decoded coordinate system.
             rotation=next((d.get('rotation',0) for d in video_stream.get('side_data_list',[]) if 'rotation' in d),0)
             if abs(int(rotation))%180==90: source_size=source_size[::-1]
         score,faces,signals,weights=analyze(p,duration,audio,segments,heat,args.layout if args.edit_style=='normal' else 'fit')
         print('Replay data available.' if weights['replay'] else 'No replay data available; using content signals.',flush=True)
         print('Ranking highlights by opening hook, reactions, activity bursts, replay and clean boundaries...',flush=True)
-        if args.length=='auto':
+        if args.edit_style=='jynxzi':
+            print('Jynxzi mode: looking for playback cues and the beginning of reactions...',flush=True)
+            chosen=pick_reactions(score,duration,args.length,args.count,segments,signals)
+        elif args.length=='auto':
             print('Auto length: comparing 15–180 second highlights and natural endings...',flush=True)
             chosen=pick_auto(score,duration,args.count,segments,signals)
         else: chosen=pick(score,duration,args.length,args.count,segments,signals)
         width,height=(1080,1920) if args.quality=='1080' else (720,1280)
-        report={'duration':duration,'ranking':'highlight-v2','edit_style':args.edit_style,'playback_speed':args.playback_speed,'weights':weights,'transcript':segments,'clips':[]}
+        report={'duration':duration,'ranking':'reaction-onset-v1' if args.edit_style=='jynxzi' else 'highlight-v2','edit_style':args.edit_style,'playback_speed':args.playback_speed,'weights':weights,'transcript':segments,'clips':[]}
         for i,(value,a,b) in enumerate(chosen,1):
             target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
-            camera_info=render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout,args.edit_style,args.camera_position,args.camera_size,args.camera_shape,args.screen_framing,args.screen_anchor,source_size,args.editing_speed,args.playback_speed)
+            camera_info=render(p,target,[] if args.no_captions else segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout,args.edit_style,args.camera_position,args.camera_size,args.camera_shape,args.screen_framing,args.screen_anchor,source_size,args.editing_speed,args.playback_speed)
             report['clips'].append({'file':target.name,'start':a,'end':b,'output_duration':round((b-a)/args.playback_speed,3),'playback_speed':args.playback_speed,'score':round(value,3),'camera':camera_info,'signals':{k:round(float(v[int(a):math.ceil(b)].mean()),3) for k,v in signals.items()}})
             pending=out/'analysis.tmp'; pending.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8'); pending.replace(out/'analysis.json')
         print(f'Finished. {len(chosen)} MP4 clip(s) and analysis.json saved in {out}',flush=True)
