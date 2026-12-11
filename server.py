@@ -10,7 +10,7 @@ JOBS=ROOT/'jobs'; JOBS.mkdir(exist_ok=True)
 KEY=secrets.token_urlsafe(24); jobs={}; uploads={}; lock=threading.Lock(); LAN=False
 def work(j,src,q):
     folder=JOBS/j
-    cmd=[sys.executable,'-u',str(ROOT/'peakcut.py'),str(src),'--out',str(folder),'--count',q['count'],'--length',q['length'],'--quality',q['quality'],'--editing-speed',q.get('editing_speed','fast'),'--font',q['font'],'--model',q['model']]
+    cmd=[sys.executable,'-u',str(ROOT/'peakcut.py'),str(src),'--out',str(folder),'--count',q['count'],'--length',q['length'],'--quality',q['quality'],'--editing-speed',q.get('editing_speed','fast'),'--playback-speed',q.get('playback_speed','1'),'--font',q['font'],'--model',q['model']]
     cmd.extend(['--layout',q.get('layout','fit')])
     if q.get('language','auto')!='auto': cmd.extend(['--language',q['language']])
     for k,default in [('edit_style','normal'),('camera_position','auto'),('camera_size','25'),('camera_shape','wide'),('screen_framing','fill'),('screen_anchor','center')]:
@@ -80,7 +80,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             with lock:
                 active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
@@ -167,6 +167,9 @@ class H(BaseHTTPRequestHandler):
             if length!='auto' and (not re.fullmatch(r'[0-9]{1,3}',length) or not 3<=int(length)<=180): raise ValueError('Choose auto length or 3–180 seconds.')
             q['length']=length
             q.setdefault('editing_speed','fast')
+            playback_speed=float(q.get('playback_speed','1'))
+            if not .5<=playback_speed<=10: raise ValueError('Choose a video speed from 0.5 to 10.')
+            q['playback_speed']=str(playback_speed)
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
             if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
             chunked=q.get('chunked')=='1'
