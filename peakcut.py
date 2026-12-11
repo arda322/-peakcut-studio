@@ -1,10 +1,25 @@
 #!/usr/bin/env python3
 """Local automatic editor for footage you own or have permission to edit."""
-import argparse, json, math, re, shutil, subprocess, sys, tempfile, traceback
+import argparse, json, math, os, re, shutil, subprocess, sys, tempfile, traceback
 from bisect import bisect_right
 from pathlib import Path
 from urllib.parse import urlparse
 import numpy as np
+
+# Keep CPU usage bounded on small Codespaces while using larger machines.
+def available_threads():
+    try:
+        count=len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        count=os.cpu_count() or 2
+    try:
+        quota, period=Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota!='max': count=min(count,max(1,math.ceil(int(quota)/int(period))))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return max(1,min(4,count))
+
+CPU_THREADS=available_threads()
 
 
 def run(cmd, **kw):
@@ -35,7 +50,7 @@ def transcribe(audio, model, language):
     from importlib.metadata import version
     print(f'PeakCut Stable: Whisper {version("faster-whisper")}, PyAV {version("av")}; using FFmpeg PCM input',flush=True)
     print('Transcribing the entire audio with Whisper (model downloads on first use)...',flush=True)
-    m=WhisperModel(model,device='cpu',compute_type='int8',cpu_threads=2,num_workers=1)
+    m=WhisperModel(model,device='cpu',compute_type='int8',cpu_threads=CPU_THREADS,num_workers=1)
     # FFmpeg has already decoded this file to 16 kHz mono signed PCM.
     # Pass samples directly to Whisper to avoid incompatible PyAV decoding APIs.
     import wave
@@ -81,7 +96,7 @@ def analyze(p, duration, audio, segments, heat, layout='fit'):
     except Exception as exc:
         if layout=='fill': print(f'Face tracking unavailable; using centered crop: {exc}',flush=True)
     # One small frame per second; expensive face detection only for fill mode.
-    proc=subprocess.Popen(['ffmpeg','-v','error','-threads','2','-i',str(p),'-map','0:v:0','-an','-sn','-filter_threads','1','-vf','fps=1,scale=192:108:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
+    proc=subprocess.Popen(['ffmpeg','-v','error','-threads',str(CPU_THREADS),'-i',str(p),'-map','0:v:0','-an','-sn','-filter_threads','1','-vf','fps=1,scale=192:108:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
     i=0
     try:
         while True:
@@ -284,7 +299,7 @@ def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
         for frac in (.06,.18,.32,.48,.64,.80,.94):
             at=start+(end-start)*frac
             try:
-                raw=run(['ffmpeg','-v','error','-threads','2','-ss',f'{at:.3f}','-i',p,'-map','0:v:0','-frames:v','1','-an','-vf',f'scale={sw}:{sh}:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],capture_output=True,timeout=15).stdout
+                raw=run(['ffmpeg','-v','error','-threads',str(CPU_THREADS),'-ss',f'{at:.3f}','-i',p,'-map','0:v:0','-frames:v','1','-an','-vf',f'scale={sw}:{sh}:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],capture_output=True,timeout=15).stdout
                 if len(raw)!=sw*sh: continue
                 frame=cv2.equalizeHist(np.frombuffer(raw,dtype=np.uint8).reshape(sh,sw))
                 found=[]
@@ -418,8 +433,8 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
             filters=['-filter_complex_threads','1','-filter_complex',vf+'[outv]','-map','[outv]','-map','0:a:0?']
         else:
             filters=['-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf]
-        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads','2','-ss',f'{start:.3f}','-i',str(p),'-t',f'{end-start:.3f}',
-             *filters,'-c:v','libx264','-threads','2','-preset','superfast','-crf','21',
+        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads',str(CPU_THREADS),'-ss',f'{start:.3f}','-i',str(p),'-t',f'{end-start:.3f}',
+             *filters,'-c:v','libx264','-threads',str(CPU_THREADS),'-preset','ultrafast','-crf','21',
              '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-progress','pipe:1','-nostats',str(out)]
         with subprocess.Popen(cmd,cwd=tmp,stdout=subprocess.PIPE,text=True) as proc:
             last=-5
