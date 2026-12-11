@@ -389,7 +389,7 @@ def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
     return (max(0,min(W-cw,x)),max(0,min(H-ch,y)),cw,ch),position,detected
 
 
-def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='fit',edit_style='normal',camera_position='auto',camera_size='25',camera_shape='wide',screen_framing='fill',screen_anchor='center',source_size=None):
+def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='fit',edit_style='normal',camera_position='auto',camera_size='25',camera_shape='wide',screen_framing='fill',screen_anchor='center',source_size=None,editing_speed='fast'):
     camera_info=None
     # Full-frame mode fits the complete source into the portrait canvas.
     # Fill mode crops horizontally; zoom is optional and intentionally disabled in fit mode.
@@ -434,7 +434,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
         else:
             filters=['-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf]
         cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads',str(CPU_THREADS),'-ss',f'{start:.3f}','-i',str(p),'-t',f'{end-start:.3f}',
-             *filters,'-c:v','libx264','-threads',str(CPU_THREADS),'-preset','ultrafast','-crf','21',
+             *filters,'-c:v','libx264','-threads',str(CPU_THREADS),'-preset',{'fast':'ultrafast','balanced':'veryfast','quality':'medium'}[editing_speed],'-crf','21',
              '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-progress','pipe:1','-nostats',str(out)]
         with subprocess.Popen(cmd,cwd=tmp,stdout=subprocess.PIPE,text=True) as proc:
             last=-5
@@ -450,7 +450,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
     if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
     if not args.source: ap.error('A video is required.')
     if args.length!='auto':
@@ -487,7 +487,7 @@ def main():
         report={'duration':duration,'ranking':'highlight-v2','edit_style':args.edit_style,'weights':weights,'transcript':segments,'clips':[]}
         for i,(value,a,b) in enumerate(chosen,1):
             target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
-            camera_info=render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout,args.edit_style,args.camera_position,args.camera_size,args.camera_shape,args.screen_framing,args.screen_anchor,source_size)
+            camera_info=render(p,target,segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout,args.edit_style,args.camera_position,args.camera_size,args.camera_shape,args.screen_framing,args.screen_anchor,source_size,args.editing_speed)
             report['clips'].append({'file':target.name,'start':a,'end':b,'score':round(value,3),'camera':camera_info,'signals':{k:round(float(v[int(a):math.ceil(b)].mean()),3) for k,v in signals.items()}})
             pending=out/'analysis.tmp'; pending.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8'); pending.replace(out/'analysis.json')
         print(f'Finished. {len(chosen)} MP4 clip(s) and analysis.json saved in {out}',flush=True)
