@@ -346,8 +346,9 @@ def esc(s):
 
 def captions(path,segments,start,end,font,emoji,width,height,playback_speed=1.0):
     # ASS subtitle layers with active word highlighting, burned in by libass.
-    size=round(height*.038); margin=round(height*.23)
-    header=f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Main,{font},{size},&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,65,65,{margin},1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
+    size=max(10,round(height*.038)); margin=round(height*.23)
+    edge=max(4,round(width*65/720)); outline=max(1,round(height*5/1280)); shadow=max(0,round(height*2/1280))
+    header=f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Main,{font},{size},&H00FFFFFF,&H0000FFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{edge},{edge},{margin},1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
     events=[]
     for s in segments:
         words=[w for w in s['words'] if w['end']>start and w['start']<end]
@@ -501,7 +502,8 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
             if source_size is None: raise ValueError('Missing source video dimensions')
             (x,y,cw,ch),position,detected=streamer_camera(p,start,end,*source_size,camera_position,camera_size,camera_shape)
             camera_info={'position':position,'detected':detected,'fallback':camera_position=='auto' and not detected,'crop':[x,y,cw,ch]}
-            top=height//4; bottom=height-top
+            # Both split-screen panels need even dimensions for yuv420p.
+            top=2*round(height/8); bottom=height-top
             anchor_x={'left':0.0,'center':0.5,'right':1.0}[screen_anchor]
             if screen_framing=='wide':
                 # Preserve most of the screen, with a modest 6% push-in.
@@ -550,7 +552,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['720','1080'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer','jynxzi'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['144','240','360','480','720','1080','1440','2160'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer','jynxzi'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
     if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
     if not args.source: ap.error('A video is required.')
     if args.length!='auto':
@@ -587,8 +589,9 @@ def main():
             print('Auto length: comparing 15–180 second highlights and natural endings...',flush=True)
             chosen=pick_auto(score,duration,args.count,segments,signals)
         else: chosen=pick(score,duration,args.length,args.count,segments,signals)
-        width,height=(1080,1920) if args.quality=='1080' else (720,1280)
-        report={'duration':duration,'ranking':'reaction-onset-v1' if args.edit_style=='jynxzi' else 'highlight-v2','edit_style':args.edit_style,'playback_speed':args.playback_speed,'weights':weights,'transcript':segments,'clips':[]}
+        width,height={'144':(144,256),'240':(240,426),'360':(360,640),'480':(480,854),'720':(720,1280),'1080':(1080,1920),'1440':(1440,2560),'2160':(2160,3840)}[args.quality]
+        print(f'Export resolution: {width} x {height}',flush=True)
+        report={'duration':duration,'resolution':{'width':width,'height':height,'quality':args.quality},'ranking':'reaction-onset-v1' if args.edit_style=='jynxzi' else 'highlight-v2','edit_style':args.edit_style,'playback_speed':args.playback_speed,'weights':weights,'transcript':segments,'clips':[]}
         for i,(value,a,b) in enumerate(chosen,1):
             target=out/f'clip_{i:02}.mp4'; print(f'Rendering {i}/{len(chosen)}: {a:.1f}–{b:.1f}s',flush=True)
             camera_info=render(p,target,[] if args.no_captions else segments,faces,a,b,args.font,not args.no_emoji,width,height,not args.no_zoom,args.layout,args.edit_style,args.camera_position,args.camera_size,args.camera_shape,args.screen_framing,args.screen_anchor,source_size,args.editing_speed,args.playback_speed)
