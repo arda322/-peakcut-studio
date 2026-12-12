@@ -4,3 +4,11 @@ jobs/
 *.mp4
 *.log
 .env
+
+# Keep local secrets and account data out of Git.
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite3
+*.sqlite3-*
