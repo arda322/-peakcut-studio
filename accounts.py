@@ -37,6 +37,62 @@ with db() as con:
     """)
 DB.chmod(0o600)
 
+# Private trial and owner entitlements. No payment information is stored here.
+with db() as con:
+    con.executescript("""
+    CREATE TABLE IF NOT EXISTS studio_trial(email TEXT PRIMARY KEY, started INTEGER NOT NULL, day_number INTEGER NOT NULL, used INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS studio_owner(id INTEGER PRIMARY KEY CHECK(id=1), email TEXT NOT NULL);
+    """)
+
+def set_studio_owner(raw_email):
+    """Run only in the studio owner's private server terminal, never via HTTP."""
+    email=email_value(raw_email)
+    with db() as con:
+        con.execute('BEGIN IMMEDIATE')
+        if not con.execute('SELECT 1 FROM users WHERE email=?',(email,)).fetchone():
+            raise Problem('Create your studio account first, then run this command again.')
+        con.execute('INSERT OR REPLACE INTO studio_owner(id,email) VALUES(1,?)',(email,))
+    print('Owner access enabled. This account has unlimited editing access.')
+
+def _access(con,email,now):
+    if con.execute('SELECT 1 FROM studio_owner WHERE id=1 AND email=?',(email,)).fetchone():
+        return {'state':'owner','can_edit':True,'remaining':None}
+    row=con.execute('SELECT * FROM studio_trial WHERE email=?',(email,)).fetchone()
+    if not row:
+        return {'state':'trial','can_edit':True,'remaining':2,'days_left':7,'expires':None}
+    elapsed=max(0,now-row['started'])
+    day=elapsed//86400
+    expires=row['started']+7*86400
+    if now>=expires:
+        return {'state':'subscription_required','can_edit':False,'remaining':0,'days_left':0,'expires':expires}
+    used=row['used'] if row['day_number']==day else 0
+    return {'state':'trial','can_edit':used<2,'remaining':max(0,2-used),'days_left':7-day,'expires':expires,'reset_at':min(expires,row['started']+(day+1)*86400)}
+
+def access_info(email):
+    if not email: return {'state':'signed_out','can_edit':False}
+    with db() as con: return _access(con,email,int(time.time()))
+
+def require_edit(email,consume=False):
+    if not email: raise Problem('Sign in to start your free trial.',401)
+    now=int(time.time())
+    with db() as con:
+        con.execute('BEGIN IMMEDIATE')
+        state=_access(con,email,now)
+        if state['state']=='owner': return state
+        if state['state']=='subscription_required':
+            raise Problem('Your seven-day trial has ended. A paid subscription is required. Checkout is not available yet.',402)
+        if not state['can_edit']:
+            raise Problem('You have used your two free video edits for this trial day. Try again after the daily reset.',429)
+        if consume:
+            row=con.execute('SELECT * FROM studio_trial WHERE email=?',(email,)).fetchone()
+            if row:
+                day=max(0,now-row['started'])//86400
+                used=row['used'] if row['day_number']==day else 0
+                con.execute('UPDATE studio_trial SET day_number=?,used=? WHERE email=?',(day,used+1,email))
+            else:
+                con.execute('INSERT INTO studio_trial VALUES(?,?,0,1)',(email,now))
+        return state
+
 class Problem(Exception):
     def __init__(self,message,status=400): super().__init__(message); self.status=status
 
