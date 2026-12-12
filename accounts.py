@@ -68,16 +68,27 @@ def _access(con,email,now):
     used=row['used'] if row['day_number']==day else 0
     return {'state':'trial','can_edit':used<2,'remaining':max(0,2-used),'days_left':7-day,'expires':expires,'reset_at':min(expires,row['started']+(day+1)*86400)}
 
-def access_info(email):
-    if not email: return {'state':'signed_out','can_edit':False}
-    with db() as con: return _access(con,email,int(time.time()))
+# The server, never the browser, determines the maximum resolution.
+QUALITY_LIMITS={'trial':1080,'starter':1080,'pro':1440,'elite':2160,'owner':2160}
+EXPORT_QUALITIES=('144','240','360','480','720','1080','1440','2160')
 
-def require_edit(email,consume=False):
+def access_info(email):
+    if not email: return {'state':'signed_out','can_edit':False,'max_quality':0}
+    with db() as con:
+        state=_access(con,email,int(time.time()))
+        state['max_quality']=QUALITY_LIMITS.get(state['state'],0)
+        return state
+
+def require_edit(email,consume=False,quality=None):
     if not email: raise Problem('Sign in to start your free trial.',401)
     now=int(time.time())
     with db() as con:
         con.execute('BEGIN IMMEDIATE')
         state=_access(con,email,now)
+        if quality is not None:
+            if quality not in EXPORT_QUALITIES: raise Problem('Invalid export resolution.')
+            cap=QUALITY_LIMITS.get(state['state'],0)
+            if cap and int(quality)>cap: raise Problem('This export resolution is not included in your access level.',403)
         if state['state']=='owner': return state
         if state['state']=='subscription_required':
             raise Problem('Your seven-day trial has ended. A paid subscription is required. Checkout is not available yet.',402)
