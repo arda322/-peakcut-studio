@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
 ROOT=Path(__file__).resolve().parent
 JOBS=ROOT/'jobs'; JOBS.mkdir(exist_ok=True)
-KEY=secrets.token_urlsafe(24); jobs={}; uploads={}; lock=threading.Lock(); LAN=False
+KEY=secrets.token_urlsafe(24); jobs={}; uploads={}; job_owners={}; lock=threading.Lock(); LAN=False
 def work(j,src,q):
     folder=JOBS/j
     cmd=[sys.executable,'-u',str(ROOT/'peakcut.py'),str(src),'--out',str(folder),'--count',q['count'],'--length',q['length'],'--quality',q['quality'],'--editing-speed',q.get('editing_speed','fast'),'--playback-speed',q.get('playback_speed','1'),'--font',q['font'],'--model',q['model']]
@@ -73,6 +73,9 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
+        if u.path=='/api/access':
+            user=accounts.current(self)
+            return self.reply(200,accounts.access_info(user['email'] if user else None))
         if u.path=='/api/support': return self.reply(200,{'configured':accounts.support_ready()})
         if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'social_providers':social_auth.providers()})
         if u.path=='/api/account/oauth/callback': return social_auth.callback(self,q)
@@ -82,8 +85,10 @@ class H(BaseHTTPRequestHandler):
             missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
             return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
+            user=accounts.current(self)
+            if not user: return self.reply(200,{'active':None})
             with lock:
-                active=next(({'id':j,'state':state} for j,state in jobs.items() if state in ('running','uploading')),None)
+                active=next(({'id':j,'state':state} for j,state in jobs.items() if job_owners.get(j)==user['email'] and state in ('running','uploading')),None)
                 if active and active['state']=='uploading' and active['id'] in uploads:
                     entry=uploads[active['id']]
                     active.update(received=(JOBS/active['id']/'source.video').stat().st_size,total=entry['total'])
@@ -91,6 +96,8 @@ class H(BaseHTTPRequestHandler):
         m=re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(clip_\d{2}\.mp4|analysis\.json))?',u.path)
         if not m or m[1] not in jobs: return self.reply(404,{'error':'Job not found'})
         j,name=m.groups(); folder=JOBS/j
+        user=accounts.current(self)
+        if not user or job_owners.get(j)!=user['email']: return self.reply(404,{'error':'Job not found'})
         if name:
             if jobs[j]!='done':
                 report_path=folder/'analysis.json'
@@ -105,10 +112,12 @@ class H(BaseHTTPRequestHandler):
         except (OSError,ValueError): report={}
         self.reply(200,{'state':jobs[j],'log':log,'report':report})
     def upload_part(self,j,action,q):
+        user=accounts.current(self)
+        if not user or job_owners.get(j)!=user['email']: return self.reply(404,{'error':'Upload not found'})
         if action=='cancel':
             with lock:
                 if jobs.get(j)=='uploading':
-                    uploads.pop(j,None); jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+                    uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             return self.reply(200,{'ok':True})
         try:
             size=int(self.headers.get('Content-Length','0'))
@@ -138,9 +147,12 @@ class H(BaseHTTPRequestHandler):
                     return self.reply(200,{'received':p.stat().st_size})
                 if current!=entry['total']:
                     return self.reply(409,{'error':'Upload is incomplete.','received':current})
+                accounts.require_edit(user['email'],consume=True)
                 uploads.pop(j); jobs[j]='running'
                 threading.Thread(target=work,args=(j,p,entry['settings']),daemon=True).start()
                 return self.reply(202,{'id':j})
+        except accounts.Problem as e:
+            return self.reply(e.status,{'error':str(e)})
         except Exception as e:
             return self.reply(400,{'error':str(e)})
     def do_POST(self):
@@ -154,7 +166,9 @@ class H(BaseHTTPRequestHandler):
         m=re.fullmatch(r'/api/uploads/([a-f0-9]{32})/(chunk|finish|cancel)',u.path)
         if m: return self.upload_part(m[1],m[2],parse_qs(u.query))
         if u.path!='/api/jobs': return self.reply(404,{'error':'Not found'})
+        user=accounts.current(self)
         try:
+            accounts.require_edit(user['email'] if user else None)
             q={k:v[0] for k,v in parse_qs(u.query).items()}; size=int(self.headers.get('Content-Length','0'))
             q.setdefault('layout','fit')
             q.setdefault('language','auto')
@@ -182,15 +196,15 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 for old_id,entry in list(uploads.items()):
                     if time.monotonic()-entry['updated']>7200:
-                        uploads.pop(old_id,None); jobs.pop(old_id,None); shutil.rmtree(JOBS/old_id,ignore_errors=True)
+                        uploads.pop(old_id,None); jobs.pop(old_id,None); job_owners.pop(old_id,None); shutil.rmtree(JOBS/old_id,ignore_errors=True)
                 if chunked and fingerprint:
                     for old_id,entry in uploads.items():
-                        if jobs.get(old_id)=='uploading' and entry['total']==total and entry['settings']==q:
+                        if job_owners.get(old_id)==user['email'] and jobs.get(old_id)=='uploading' and entry['total']==total and entry['settings']==q:
                             entry['updated']=time.monotonic()
                             return self.reply(200,{'id':old_id,'received':(JOBS/old_id/'source.video').stat().st_size})
                 if any(x in ('running','uploading') for x in jobs.values()): return self.reply(409,{'error':'Another job is running or uploading. Finish it first.'})
                 if chunked and shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space for this video.')
-                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='uploading' if chunked else 'running'
+                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='uploading' if chunked else 'running'; job_owners[j]=user['email']
                 if chunked:
                     (folder/'source.video').touch()
                     uploads[j]={'total':total,'settings':q,'updated':time.monotonic()}
@@ -201,9 +215,13 @@ class H(BaseHTTPRequestHandler):
                     b=self.rfile.read(min(left,1048576))
                     if not b: raise ValueError('Upload interrupted')
                     f.write(b); left-=len(b)
+            accounts.require_edit(user['email'],consume=True)
             threading.Thread(target=work,args=(j,src,q),daemon=True).start(); self.reply(202,{'id':j})
+        except accounts.Problem as e:
+            if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            self.reply(e.status,{'error':str(e)})
         except Exception as e:
-            if j: uploads.pop(j,None); jobs.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             self.reply(400,{'error':str(e)})
 if __name__=='__main__':
     p=argparse.ArgumentParser(); p.add_argument('--lan',action='store_true'); p.add_argument('--port',type=int,default=8765); a=p.parse_args(); LAN=a.lan
