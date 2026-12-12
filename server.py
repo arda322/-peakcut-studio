@@ -170,7 +170,7 @@ class H(BaseHTTPRequestHandler):
                     return self.reply(200,{'received':p.stat().st_size})
                 if current!=entry['total']:
                     return self.reply(409,{'error':'Upload is incomplete.','received':current})
-                accounts.require_edit(user['email'],consume=True)
+                accounts.require_edit(user['email'],consume=True,quality=entry['settings']['quality'])
                 uploads.pop(j); jobs[j]='running'
                 threading.Thread(target=work,args=(j,p,entry['settings']),daemon=True).start()
                 return self.reply(202,{'id':j})
@@ -201,7 +201,7 @@ class H(BaseHTTPRequestHandler):
             q.setdefault('layout','fit')
             q.setdefault('language','auto')
             for k,default in [('edit_style','normal'),('camera_position','auto'),('camera_size','25'),('camera_shape','wide'),('screen_framing','fill'),('screen_anchor','center')]: q.setdefault(k,default)
-            allowed={'language':('auto','af','am','ar','as','az','ba','be','bg','bn','bo','br','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fo','fr','gl','gu','ha','haw','he','hi','hr','ht','hu','hy','id','is','it','ja','jw','ka','kk','km','kn','ko','la','lb','ln','lo','lt','lv','mg','mi','mk','ml','mn','mr','ms','mt','my','ne','nl','nn','no','oc','pa','pl','ps','pt','ro','ru','sa','sd','si','sk','sl','sn','so','sq','sr','su','sv','sw','ta','te','tg','th','tk','tl','tr','tt','uk','ur','uz','vi','yi','yo','zh'),'edit_style':('normal','streamer','jynxzi'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'quality':('720','1080'),'editing_speed':('fast','balanced','quality'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('upload',),'authorized':('1',)}
+            allowed={'language':('auto','af','am','ar','as','az','ba','be','bg','bn','bo','br','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fo','fr','gl','gu','ha','haw','he','hi','hr','ht','hu','hy','id','is','it','ja','jw','ka','kk','km','kn','ko','la','lb','ln','lo','lt','lv','mg','mi','mk','ml','mn','mr','ms','mt','my','ne','nl','nn','no','oc','pa','pl','ps','pt','ro','ru','sa','sd','si','sk','sl','sn','so','sq','sr','su','sv','sw','ta','te','tg','th','tk','tl','tr','tt','uk','ur','uz','vi','yi','yo','zh'),'edit_style':('normal','streamer','jynxzi'),'camera_position':('auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'),'camera_size':('15','20','25','30','35','40'),'camera_shape':('wide','square','portrait'),'screen_framing':('fill','wide'),'screen_anchor':('left','center','right'),'layout':('fit','fill'),'quality':accounts.EXPORT_QUALITIES,'editing_speed':('fast','balanced','quality'),'font':('Arial','DejaVu Sans','Verdana','Impact'),'model':('tiny','base','small'),'captions':('0','1'),'zoom':('0','1'),'emoji':('0','1'),'mode':('upload',),'authorized':('1',)}
             count=q.get('count','1')
             if not re.fullmatch(r'[0-9]{1,2}',count) or not 1<=int(count)<=20: raise ValueError('Choose between 1 and 20 clips.')
             q['count']=str(int(count))
@@ -213,6 +213,7 @@ class H(BaseHTTPRequestHandler):
             if not .5<=playback_speed<=10: raise ValueError('Choose a video speed from 0.5 to 10.')
             q['playback_speed']=str(playback_speed)
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
+            accounts.require_edit(user['email'],quality=q['quality'])
             if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
             chunked=q.get('chunked')=='1'
             if chunked:
@@ -243,7 +244,7 @@ class H(BaseHTTPRequestHandler):
                     b=self.rfile.read(min(left,1048576))
                     if not b: raise ValueError('Upload interrupted')
                     f.write(b); left-=len(b)
-            accounts.require_edit(user['email'],consume=True)
+            accounts.require_edit(user['email'],consume=True,quality=q['quality'])
             threading.Thread(target=work,args=(j,src,q),daemon=True).start(); self.reply(202,{'id':j})
         except accounts.Problem as e:
             if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
