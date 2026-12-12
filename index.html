@@ -198,7 +198,8 @@ const allTranslationKeys=["Editor","Credits & Legal","Read Credits & Legal.","Ed
 const legalKeys=["RESPONSIBLE EDITING","Credits & Legal","Detailed legal information is provided in English.","Founders of PeakCut Studio: Arda & Yasin","PeakCut Studio is an independent editing tool for footage you own or are authorized to use. It is not affiliated with YouTube, TikTok, or the creators whose videos you edit.","Before you edit or publish","Use your own original content or obtain appropriate permission from the rights holder. Follow the source platform’s terms when obtaining footage.","Check rights for music, gameplay, video, images and other material in the clip separately. Keep records of permissions and license terms.","Give accurate credit when required. Credit, captions, cropping, AI edits and disclaimers do not grant permission or guarantee protection from claims.","Respect privacy, consent and likeness rights. Do not publish private information or misleading edits.","Check the destination platform’s copyright, community and monetization rules before uploading.","Build a video credit","Optional attribution helper. Enter public creator/channel information, not private contact details. This form stays in your browser; it does not verify a license or change the exported video.","Original creator / channel","Original source link","Rights status","Not verified — do not publish yet","My original footage","Permission obtained","Licensed footage","Verified public domain","License / attribution details (optional)","Credit text for your video description","Copy credit text","Verify rights before publishing.","Copyright & limitations","Copyright exceptions such as fair dealing and fair use depend on the applicable law and facts. A short clip is not automatically exempt. PeakCut does not check ownership, license validity, music rights, Content ID, or platform eligibility. A platform may remove, claim, restrict or decline to monetize your video even when you include credit. If you receive a claim, review the notice and seek help from a trusted adult or qualified legal professional before filing a dispute.","This is general information, not legal advice. No disclaimer eliminates legal responsibilities or guarantees immunity. Use the tool responsibly and only where you have the appropriate rights.","Software credits & privacy","Powered by FFmpeg, faster-whisper, OpenCV, NumPy, PyAV and yt-dlp. These projects retain their respective rights and licenses; this notice does not replace applicable third-party license notices.","Video processing takes place on the running server, which may be a cloud Codespace. Generated clips and reports can remain in its jobs directory. Keep access private and avoid uploading sensitive footage. This credit helper does not transmit its entries to the editing server. Optional accounts store email addresses, display names, salted password hashes and session records on the private editing server. Email ownership is not verified at signup. The configured email provider processes addresses to deliver password recovery codes. If enabled, social sign-in uses Supabase Auth and the chosen identity provider. PeakCut receives verified identity information, not your provider password, and does not request YouTube channel permissions. Accounts are not separate clip storage or a replacement for private server access. Do not expose this server publicly.","Official copyright resources","YouTube copyright myths","YouTube copyright exceptions","Canadian Intellectual Property Office copyright guide","TikTok copyright help","PeakCut Studio   /   Video editing workspace","Automatic translations may contain errors. English is the reference version.","Verify rights before publishing. Credit alone is not permission.","Rights status is self-reported, not verified by PeakCut. Check all license terms before publishing.","Credit copied. Verify rights before publishing.","Select and copy the credit text manually."];
 const uiMaps={en:{},fr:{},es:{},tr:{}};
 for(const [en,fr,es,tr] of languageRows){uiMaps.fr[en]=fr;uiMaps.es[en]=es;uiMaps.tr[en]=tr}
-let uiLang='en';try{const saved=localStorage.getItem('peakcut-ui-language');if(Object.hasOwn(uiMaps,saved))uiLang=saved}catch(e){}
+// English is the default on every page load; translations are opt-in.
+let uiLang='en';
 const translatedNodes=new WeakMap();
 function translateNode(node){
  if(node.nodeType!==3)return;
@@ -239,11 +240,9 @@ function setUILanguage(lang){
  $('uiLanguage').value=uiLang;
  $('legalLanguageNote').hidden=uiLang==='en';
  $('legalLanguageNote').textContent=legalKeys.every(k=>typeof uiMaps[uiLang][k]==='string')?'Automatic translations may contain errors. English is the reference version.':'Some legal text may remain in English. Apply your language again to translate missing text.';
- try{localStorage.setItem('peakcut-ui-language',uiLang)}catch(e){}
  translateTree(document.body);
 }
-let preferredUI='en';try{preferredUI=localStorage.getItem('peakcut-ui-language')||'en'}catch(e){}
-fillLanguages($('uiLanguage'),uiCodes,'',uiCodes.includes(preferredUI)?preferredUI:'en');
+fillLanguages($('uiLanguage'),uiCodes,'','en');
 $('uiSearch').oninput=()=>fillLanguages($('uiLanguage'),uiCodes,$('uiSearch').value,$('uiLanguage').value);
 let translationBusy=false;
 async function chooseUILanguage(code){
@@ -267,11 +266,7 @@ async function chooseUILanguage(code){
  }catch(e){status.textContent='Translation unavailable. Some text may remain English.'}finally{if(translator)translator.destroy();translationBusy=false;$('applyLanguage').disabled=false}
 }
 $('applyLanguage').onclick=()=>chooseUILanguage($('uiLanguage').value);
-setUILanguage(uiLang);
-if(preferredUI!==uiLang&&uiCodes.includes(preferredUI)){
- $('uiLanguage').value=preferredUI;
- try{const cached=JSON.parse((localStorage.getItem('peakcut-ui-translations-v2-'+preferredUI)||localStorage.getItem('peakcut-ui-translations-v1-'+preferredUI))||'null');if(cached&&languageRows.every(r=>typeof cached[r[0]]==='string')){uiMaps[preferredUI]=cached;setUILanguage(preferredUI)}}catch(e){}
-}
+setUILanguage('en');
 new MutationObserver(records=>{for(const r of records){if(r.type==='characterData')translateNode(r.target);else for(const node of r.addedNodes)translateTree(node)}}).observe(document.body,{childList:true,characterData:true,subtree:true});
 let preferredCaption='auto';try{const saved=localStorage.getItem('peakcut-caption-language');if(captionCodes.includes(saved))preferredCaption=saved}catch(e){}
 fillLanguages($('language'),captionCodes,'',preferredCaption,true);
