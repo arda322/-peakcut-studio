@@ -1,5 +1,7 @@
 """Private single-user PeakCut server."""
-import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time
+import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time,base64,hashlib
+from http.cookies import SimpleCookie
+os.umask(0o077)
 import accounts
 import social_auth
 from pathlib import Path
@@ -28,6 +30,20 @@ def work(j,src,q):
         if isinstance(src,Path): src.unlink(missing_ok=True)
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
+    server_version='PeakCut'
+    sys_version=''
+    def end_headers(self):
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()')
+        self.send_header('X-Content-Type-Options','nosniff')
+        super().end_headers()
+    def send_html_policy(self,p):
+        # Permit only the exact bundled JavaScript, rather than arbitrary inline scripts.
+        html=p.read_text(encoding='utf-8')
+        scripts=re.findall(r'<script>(.*?)</script>',html,re.S)
+        hashes=' '.join("'sha256-"+base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode('ascii')+"'" for script in scripts)
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src "+(hashes or "'none'")+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     def reply(self,n,d):
         b=json.dumps(d).encode()
         try:
@@ -38,7 +54,12 @@ class H(BaseHTTPRequestHandler):
             # A lost response must not roll back an accepted upload or job.
             pass
     def auth(self):
-        return not LAN or ('peakcut='+KEY) in self.headers.get('Cookie','').split('; ')
+        if not LAN: return True
+        try:
+            cookies=SimpleCookie(); cookies.load(self.headers.get('Cookie',''))
+            token=cookies['peakcut'].value if 'peakcut' in cookies else ''
+            return len(token)<=128 and secrets.compare_digest(token.encode('utf-8'),KEY.encode('ascii'))
+        except Exception: return False
     def serve(self,p,mime,download=False):
         if not p.is_file(): return self.reply(404,{'error':'File not found'})
         size=p.stat().st_size; a=0; b=size-1; partial=False
@@ -51,6 +72,7 @@ class H(BaseHTTPRequestHandler):
             if a>b or a>=size: return self.reply(416,{'error':'Range outside file'})
             partial=True
         self.send_response(206 if partial else 200); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(b-a+1)); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Accept-Ranges','bytes')
+        if mime.startswith('text/html'): self.send_html_policy(p)
         if partial: self.send_header('Content-Range',f'bytes {a}-{b}/{size}')
         if download: self.send_header('Content-Disposition',f'attachment; filename="{p.name}"')
         self.end_headers()
@@ -64,8 +86,9 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError): pass
     def do_GET(self):
         u=urlparse(self.path); q=parse_qs(u.query)
-        if LAN and u.path=='/' and secrets.compare_digest(q.get('key',[''])[0],KEY):
-            self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/'); self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); return
+        if LAN and u.path=='/' and secrets.compare_digest(q.get('key',[''])[0].encode('utf-8'),KEY.encode('ascii')):
+            secure='; Secure' if os.environ.get('CODESPACE_NAME') or os.environ.get('PEAKCUT_AUTH_ORIGIN','').startswith('https://') else ''
+            self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200'+secure); self.send_header('Cache-Control','no-store'); self.end_headers(); return
         if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
         if not self.auth():
             if u.path=='/':
@@ -153,13 +176,18 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(202,{'id':j})
         except accounts.Problem as e:
             return self.reply(e.status,{'error':str(e)})
-        except Exception as e:
+        except ValueError as e:
             return self.reply(400,{'error':str(e)})
+        except Exception:
+            return self.reply(500,{'error':'Upload service unavailable. Try again.'})
     def do_POST(self):
-        if not self.auth() or self.headers.get('X-PeakCut')!='1': return self.reply(403,{'error':'Open the running website directly.'})
+        if not self.auth() or self.headers.get('X-PeakCut')!='1' or self.headers.get('Sec-Fetch-Site')=='cross-site': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
         if u.path=='/api/support': return accounts.submit_support(self)
-        if u.path=='/api/support/admin': return accounts.support_admin(self)
+        if u.path=='/api/support/admin':
+            user=accounts.current(self)
+            if not user or accounts.access_info(user['email'])['state']!='owner': return self.reply(403,{'error':'Owner sign-in required.'})
+            return accounts.support_admin(self)
         if u.path.startswith('/api/account/'):
             self._account_cookie=None
             return accounts.post(self,u.path.rsplit('/',1)[-1],LAN)
@@ -220,9 +248,12 @@ class H(BaseHTTPRequestHandler):
         except accounts.Problem as e:
             if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             self.reply(e.status,{'error':str(e)})
-        except Exception as e:
+        except ValueError as e:
             if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             self.reply(400,{'error':str(e)})
+        except Exception:
+            if j: uploads.pop(j,None); jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            self.reply(500,{'error':'Editing service unavailable. Try again.'})
 if __name__=='__main__':
     p=argparse.ArgumentParser(); p.add_argument('--lan',action='store_true'); p.add_argument('--port',type=int,default=8765); a=p.parse_args(); LAN=a.lan
     server=ThreadingHTTPServer(('0.0.0.0' if LAN else '127.0.0.1',a.port),H)
