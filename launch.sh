@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 mkdir -p jobs
+chmod 700 jobs
 exec 9>jobs/launch.lock
 flock 9
 [ -x .venv/bin/python ] || bash setup.sh
