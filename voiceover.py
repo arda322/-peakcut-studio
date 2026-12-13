@@ -49,6 +49,16 @@ def main():
     tts=Kokoro(str(models/'kokoro-v1.0.int8.onnx'),str(models/'voices-v1.0.bin'))
     parts=list(phrases(text.strip()))
     out=Path(args.out).resolve()
+    source=out/'source.video'
+    media_options=['-protocol_whitelist','file,pipe','-format_whitelist','mov,matroska,webm,avi,mpegts,mpeg,flv,ogg']
+    has_video=data.get('has_video',False)
+    has_audio=False
+    if has_video:
+        if not source.is_file(): raise ValueError('Uploaded clip is missing.')
+        info=json.loads(subprocess.run(['ffprobe','-v','error',*media_options,'-show_streams','-show_format','-of','json',str(source)],capture_output=True,text=True,check=True,timeout=30).stdout)
+        duration=float(info['format']['duration'])
+        if not math.isfinite(duration) or duration<0.2 or not any(t.get('codec_type')=='video' and not t.get('disposition',{}).get('attached_pic') for t in info['streams']): raise ValueError('Upload a valid video clip.')
+        has_audio=any(t.get('codec_type')=='audio' for t in info['streams'])
     with tempfile.TemporaryDirectory(prefix='peakcut_voice_') as tmp:
         tmp=Path(tmp); frames=[]; rate=None; elapsed=0; segments=[]
         for i,phrase in enumerate(parts):
@@ -84,11 +94,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         (tmp/'captions.ass').write_text(header+'\n'.join(events)+'\n',encoding='utf-8-sig')
         print('Rendering 1/1: captioned voice video',flush=True)
         target=out/'clip_01.mp4'
-        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i',f'color=c={background}:s={width}x{height}:r=24','-i','voice.wav','-map','0:v:0','-map','1:a:0']
-        if data['captions']: cmd+=['-vf','ass=captions.ass']
+        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y']
+        if has_video:
+            cmd+=['-stream_loop','-1',*media_options,'-i',str(source)]
+            filters=[f'fps=24,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2',f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black','setsar=1']
+        else:
+            cmd+=['-f','lavfi','-i',f'color=c={background}:s={width}x{height}:r=24']; filters=[]
+        cmd+=['-i','voice.wav']
+        if data['captions']: filters.append('ass=captions.ass')
+        cmd+=['-map','0:V:0' if has_video else '0:v:0']
+        if has_video and has_audio and data.get('original_audio')=='quiet':
+            cmd+=['-filter_complex','[0:a:0]volume=0.12[bg];[1:a:0][bg]amix=inputs=2:duration=first:normalize=0[a]','-map','[a]']
+        else: cmd+=['-map','1:a:0']
+        if filters: cmd+=['-vf',','.join(filters)]
         cmd+=['-t',str(elapsed),'-c:v','libx264','-threads','2','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart',str(target)]
         subprocess.run(cmd,cwd=tmp,check=True,timeout=1800)
-        report={'duration':elapsed,'ranking':'narration','edit_style':'voiceover','weights':{'replay':False},'transcript':segments,'resolution':{'width':width,'height':height,'quality':data['quality']},'clips':[{'file':target.name,'start':0,'end':elapsed,'output_duration':elapsed,'score':1}]}
+        report={'duration':elapsed,'ranking':'narration','edit_style':'voiceover','uploaded_video':bool(has_video),'weights':{'replay':False},'transcript':segments,'resolution':{'width':width,'height':height,'quality':data['quality']},'clips':[{'file':target.name,'start':0,'end':elapsed,'output_duration':elapsed,'score':1}]}
         pending=out/'analysis.tmp'; pending.write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8'); pending.replace(out/'analysis.json')
         print('Clip render progress: 100%',flush=True)
 
