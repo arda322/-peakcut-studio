@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 os.umask(0o077)
 import accounts
 import social_auth
+import video_finder
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
@@ -133,7 +134,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','voice_ready':voice_ready(),'voice_previews_ready':voice_previews_ready(),'chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','voice_ready':voice_ready(),'voice_previews_ready':voice_previews_ready(),'finder_ready':video_finder.configured(),'chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             user=accounts.current(self)
             if not user: return self.reply(200,{'active':None})
@@ -262,9 +263,28 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             if j: jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             return self.reply(500,{'error':'Voiceover service unavailable.'})
+    def find_videos(self):
+        try:
+            user=accounts.current(self)
+            if not user: raise accounts.Problem('Sign in to search for videos.',401)
+            if not video_finder.configured(): raise accounts.Problem('In-site search is not configured. Use the YouTube search link instead.',503)
+            size=int(self.headers.get('Content-Length','0'))
+            if not 1<=size<=4096 or not self.headers.get('Content-Type','').startswith('application/json'): raise ValueError('Invalid search.')
+            data=json.loads(self.rfile.read(size))
+            accounts.limit('finder-global-hour',30,3600)
+            accounts.limit('finder-global-day',80,86400)
+            accounts.limit('finder:'+user['email'],5,60)
+            return self.reply(200,{'videos':video_finder.search(data)})
+        except accounts.Problem as e:
+            return self.reply(e.status,{'error':str(e)})
+        except (ValueError,TypeError):
+            return self.reply(400,{'error':'Invalid search. Check your topic and filters.'})
+        except Exception:
+            return self.reply(503,{'error':'Video search temporarily unavailable.'})
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1' or self.headers.get('Sec-Fetch-Site')=='cross-site': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
+        if u.path=='/api/video-finder': return self.find_videos()
         if u.path=='/api/voiceover': return self.start_voiceover()
         if u.path=='/api/support': return accounts.submit_support(self)
         if u.path=='/api/support/admin':
