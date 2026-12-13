@@ -583,7 +583,7 @@ def main():
         print('Replay data available.' if weights['replay'] else 'No replay data available; using content signals.',flush=True)
         print('Ranking highlights by opening hook, reactions, activity bursts, replay and clean boundaries...',flush=True)
         if args.edit_style=='jynxzi':
-            print('Jynxzi mode: looking for playback cues and the beginning of reactions...',flush=True)
+            print('Streamer Reactions mode: looking for playback cues and the beginning of reactions...',flush=True)
             chosen=pick_reactions(score,duration,args.length,args.count,segments,signals)
         elif args.length=='auto':
             print('Auto length: comparing 15–180 second highlights and natural endings...',flush=True)
