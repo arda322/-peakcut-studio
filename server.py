@@ -34,6 +34,9 @@ VOICE_IDS=('af_heart','af_sarah','am_adam','am_michael','bf_emma','bm_george')
 def voice_ready():
     return VOICE_RUNTIME.is_file() and all((VOICE_MODELS/n).is_file() for n in ('kokoro-v1.0.int8.onnx','voices-v1.0.bin'))
 
+def voice_previews_ready():
+    return all((VOICE_MODELS/'previews-v1'/(voice+'.wav')).is_file() for voice in VOICE_IDS)
+
 def voice_work(j):
     folder=JOBS/j
     request=folder/'voice-request.json'
@@ -118,6 +121,10 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/access':
             user=accounts.current(self)
             return self.reply(200,accounts.access_info(user['email'] if user else None))
+        if u.path.startswith('/api/voice-preview/'):
+            voice=u.path.rsplit('/',1)[-1]
+            if voice not in VOICE_IDS: return self.reply(404,{'error':'Unknown voice.'})
+            return self.serve(VOICE_MODELS/'previews-v1'/(voice+'.wav'),'audio/wav')
         if u.path=='/api/support': return self.reply(200,{'configured':accounts.support_ready()})
         if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'social_providers':social_auth.providers()})
         if u.path=='/api/account/oauth/callback': return social_auth.callback(self,q)
@@ -125,7 +132,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','voice_ready':voice_ready(),'chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','voice_ready':voice_ready(),'voice_previews_ready':voice_previews_ready(),'chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             user=accounts.current(self)
             if not user: return self.reply(200,{'active':None})
