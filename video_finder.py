@@ -3,6 +3,7 @@ import os,json,re
 from datetime import datetime,timezone,timedelta
 from urllib.parse import urlencode
 from urllib.request import Request,build_opener,HTTPRedirectHandler
+from urllib.error import HTTPError,URLError
 import accounts
 
 class NoRedirect(HTTPRedirectHandler):
@@ -14,15 +15,41 @@ def configured():
 def request(resource,params):
     key=os.getenv('PEAKCUT_YOUTUBE_API_KEY','').strip()
     if not key: raise accounts.Problem('Video Finder API is not configured.',503)
-    url='https://www.googleapis.com/youtube/v3/'+resource+'?'+urlencode(params)
-    req=Request(url,headers={'X-Goog-Api-Key':key,'Accept':'application/json'})
+    url='https://youtube.googleapis.com/youtube/v3/'+resource+'?'+urlencode({**params,'key':key})
+    req=Request(url,headers={'Accept':'application/json'})
     try:
         with build_opener(NoRedirect()).open(req,timeout=12) as response:
             raw=response.read(1024*1024+1)
             if len(raw)>1024*1024: raise ValueError('Response too large')
             return json.loads(raw)
+    except HTTPError as exc:
+        # Never expose the request URL, key, or Google's raw response.
+        reasons=set()
+        try:
+            error=json.loads(exc.read(65536)).get('error',{})
+            reasons.update(x.get('reason','') for x in error.get('errors',[]) if isinstance(x,dict))
+            reasons.update(x.get('reason','') for x in error.get('details',[]) if isinstance(x,dict))
+        except Exception:
+            pass
+        if reasons & {'keyInvalid','API_KEY_INVALID','API_KEY_EXPIRED'}:
+            message='Google rejected the API key. Copy the correct key from Credentials and restart the server.'
+        elif reasons & {'accessNotConfigured','SERVICE_DISABLED','API_KEY_SERVICE_BLOCKED'}:
+            message='YouTube Data API v3 is disabled or not allowed by this key. Check its API restrictions in Google Cloud.'
+        elif reasons & {'API_KEY_HTTP_REFERRER_BLOCKED','API_KEY_IP_ADDRESS_BLOCKED','ipRefererBlocked','API_KEY_ANDROID_APP_BLOCKED','API_KEY_IOS_APP_BLOCKED'}:
+            message='Google rejected the server because of application restrictions. Check the key restrictions for Codespaces.'
+        elif exc.code==429 or reasons & {'quotaExceeded','dailyLimitExceeded','rateLimitExceeded','userRateLimitExceeded','RESOURCE_EXHAUSTED'}:
+            message='YouTube API quota or rate limit reached. Check Google Cloud Quotas and try again after the limit resets.'
+        elif exc.code==400:
+            message='YouTube rejected the search request (HTTP 400). Check the API key and search settings.'
+        elif exc.code==403:
+            message='Google denied access (HTTP 403). Check API permissions, restrictions and quota in Google Cloud.'
+        else:
+            message='YouTube returned HTTP '+str(exc.code)+'. Try again later.'
+        raise accounts.Problem(message,503) from None
+    except (URLError,TimeoutError,OSError):
+        raise accounts.Problem('The server could not connect to YouTube. Check Codespaces internet connectivity.',503) from None
     except Exception:
-        raise accounts.Problem('YouTube search unavailable. Check the configured API or its quota.',503)
+        raise accounts.Problem('YouTube returned an unexpected response.',503) from None
 
 def search(data):
     if not isinstance(data,dict): raise accounts.Problem('Invalid search.')
