@@ -18,4 +18,5 @@ for file in kokoro-v1.0.int8.onnx voices-v1.0.bin; do
 done
 jobs/voice-runtime/bin/python -m py_compile voiceover.py
 jobs/voice-runtime/bin/python -c 'from kokoro_onnx import Kokoro; print("AI voice engine installed")'
+jobs/voice-runtime/bin/python voice-preview.py jobs/voice-models
 echo "Voice setup complete. Start PeakCut with bash launch.sh --restart."
