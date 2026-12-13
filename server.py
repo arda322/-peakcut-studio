@@ -228,7 +228,7 @@ class H(BaseHTTPRequestHandler):
                 raise ValueError('Enter 1–600 characters and at most 100 words.')
             voice=data.get('voice'); quality=data.get('quality'); font=data.get('font'); background=data.get('background')
             speed=float(data.get('speed',1))
-            if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.75<=speed<=1.5 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
+            if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.5<=speed<=2.0 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
                 raise ValueError('Invalid voice settings or permission not confirmed.')
             total=data.get('total',0); fingerprint=data.get('fingerprint',''); original_audio=data.get('original_audio','mute')
             if type(total) is not int or not 0<=total<=2*1024**3 or original_audio not in ('mute','quiet') or (total and (not isinstance(fingerprint,str) or not re.fullmatch(r'[a-f0-9]{64}',fingerprint))):
