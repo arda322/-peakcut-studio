@@ -197,8 +197,8 @@ class H(BaseHTTPRequestHandler):
                     return self.reply(200,{'received':p.stat().st_size})
                 if current!=entry['total']:
                     return self.reply(409,{'error':'Upload is incomplete.','received':current})
-                accounts.require_edit(user['email'],consume=True,quality=entry['settings']['quality'])
                 if entry.get('voiceover') and not voice_ready(): raise accounts.Problem('AI voice engine is not installed.',503)
+                accounts.require_edit(user['email'],consume=True,quality=entry['settings']['quality'])
                 uploads.pop(j); jobs[j]='running'
                 if entry.get('voiceover'):
                     threading.Thread(target=voice_work,args=(j,),daemon=True).start()
