@@ -28,6 +28,25 @@ def work(j,src,q):
         jobs[j]='error'
     finally:
         if isinstance(src,Path): src.unlink(missing_ok=True)
+VOICE_RUNTIME=JOBS/'voice-runtime'/'bin'/'python'
+VOICE_MODELS=JOBS/'voice-models'
+VOICE_IDS=('af_heart','af_sarah','am_adam','am_michael','bf_emma','bm_george')
+def voice_ready():
+    return VOICE_RUNTIME.is_file() and all((VOICE_MODELS/n).is_file() for n in ('kokoro-v1.0.int8.onnx','voices-v1.0.bin'))
+
+def voice_work(j):
+    folder=JOBS/j
+    request=folder/'voice-request.json'
+    try:
+        with (folder/'log.txt').open('wb') as log:
+            proc=subprocess.run([str(VOICE_RUNTIME),'-u',str(ROOT/'voiceover.py'),'--request',str(request),'--out',str(folder),'--models',str(VOICE_MODELS)],stdout=log,stderr=subprocess.STDOUT,timeout=3600,cwd=ROOT)
+        jobs[j]='done' if proc.returncode==0 and (folder/'analysis.json').is_file() else 'error'
+    except Exception:
+        with (folder/'log.txt').open('a') as log: log.write('Voiceover engine unavailable. Check the setup and server resources.')
+        jobs[j]='error'
+    finally:
+        request.unlink(missing_ok=True)
+
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     server_version='PeakCut'
@@ -106,7 +125,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
         if u.path=='/api/health':
             missing=[n for n in ('numpy','cv2','faster_whisper') if importlib.util.find_spec(n) is None]+[n for n in ('ffmpeg','ffprobe') if not shutil.which(n)]
-            return self.reply(200,{'version':'stable-1','chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
+            return self.reply(200,{'version':'stable-1','voice_ready':voice_ready(),'chunk_upload':True,'resume_upload':True,'fast_render':True,'streamer_edit':True,'jynxzi_edit':True,'auto_length':True,'webcam_v2':True,'email_accounts':True,'social_accounts':True,'caption_languages':True,'extended_languages':True,'custom_clip_count':True,'upload_only':True,'editing_speed':True,'playback_speed':True,'max_chunk':8*1024**2,'missing':missing,'ready':not any(n in missing for n in ('numpy','cv2','ffmpeg','ffprobe'))})
         if u.path=='/api/jobs/active':
             user=accounts.current(self)
             if not user: return self.reply(200,{'active':None})
@@ -180,9 +199,45 @@ class H(BaseHTTPRequestHandler):
             return self.reply(400,{'error':str(e)})
         except Exception:
             return self.reply(500,{'error':'Upload service unavailable. Try again.'})
+    def start_voiceover(self):
+        j=None
+        try:
+            user=accounts.current(self)
+            email=user['email'] if user else None
+            accounts.require_edit(email)
+            if not voice_ready(): raise accounts.Problem('AI voice engine is not installed. Ask the studio owner to run the voice setup.',503)
+            size=int(self.headers.get('Content-Length','0'))
+            if not 1<=size<=8192 or not self.headers.get('Content-Type','').startswith('application/json'):
+                raise ValueError('Invalid narration request.')
+            data=json.loads(self.rfile.read(size))
+            if not isinstance(data,dict): raise ValueError('Invalid narration request.')
+            text=data.get('text')
+            if not isinstance(text,str) or not 1<=len(text.strip())<=600 or len(text.split())>100 or any(ord(c)<32 and c not in '\n\r\t' for c in text):
+                raise ValueError('Enter 1–600 characters and at most 100 words.')
+            voice=data.get('voice'); quality=data.get('quality'); font=data.get('font'); background=data.get('background')
+            speed=float(data.get('speed',1))
+            if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.75<=speed<=1.5 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
+                raise ValueError('Invalid voice settings or permission not confirmed.')
+            request={'text':text.strip(),'voice':voice,'quality':quality,'font':font,'background':background,'speed':speed,'captions':data['captions']}
+            with lock:
+                if any(state in ('running','uploading') for state in jobs.values()):
+                    return self.reply(409,{'error':'Finish the existing editing job first.'})
+                j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(mode=0o700)
+                (folder/'voice-request.json').write_text(json.dumps(request,ensure_ascii=False),encoding='utf-8')
+                accounts.require_edit(email,consume=True,quality=quality)
+                jobs[j]='running'; job_owners[j]=email
+                threading.Thread(target=voice_work,args=(j,),daemon=True).start()
+            return self.reply(202,{'id':j})
+        except (accounts.Problem,ValueError,TypeError) as e:
+            if j: jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            return self.reply(e.status if isinstance(e,accounts.Problem) else 400,{'error':str(e) if isinstance(e,accounts.Problem) else 'Invalid narration request. Check text and voice settings.'})
+        except Exception:
+            if j: jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
+            return self.reply(500,{'error':'Voiceover service unavailable.'})
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1' or self.headers.get('Sec-Fetch-Site')=='cross-site': return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
+        if u.path=='/api/voiceover': return self.start_voiceover()
         if u.path=='/api/support': return accounts.submit_support(self)
         if u.path=='/api/support/admin':
             user=accounts.current(self)
