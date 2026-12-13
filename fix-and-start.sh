@@ -5,6 +5,26 @@ echo "PeakCut Stable repair starting..."
 if [ ! -x .venv/bin/python ] || ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
     bash setup.sh
 fi
+# A binary can be present on PATH but fail to load its shared libraries.
+media_check() {
+    ffprobe -version >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1
+}
+if ! media_check; then
+    echo "Checking system FFmpeg and FFprobe..."
+    if ! /usr/bin/ffprobe -version >/dev/null 2>&1 || ! /usr/bin/ffmpeg -version >/dev/null 2>&1; then
+        sudo apt-get update
+        sudo apt-get install --reinstall -y ffmpeg
+    fi
+    # Prefer the repaired system binaries over a broken wrapper or shadowed executable.
+    export PATH="/usr/bin:$PATH"
+    if ! media_check; then
+        echo "FFmpeg/FFprobe still cannot run. Diagnostic output:"
+        ffprobe -version || true
+        ffmpeg -version || true
+        exit 1
+    fi
+fi
+echo "FFMPEG AND FFPROBE CHECK PASSED"
 PY=.venv/bin/python
 check() {
 "$PY" - <<'PYCODE'
