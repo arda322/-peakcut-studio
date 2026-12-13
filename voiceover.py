@@ -37,7 +37,7 @@ def main():
     args=ap.parse_args()
     data=json.loads(Path(args.request).read_text(encoding='utf-8'))
     text=data['text']; voice=data['voice']; speed=float(data['speed'])
-    if not isinstance(text,str) or not 1<=len(text.strip())<=600 or len(text.split())>100 or not 0.5<=speed<=2.0 or voice not in VOICES:
+    if not isinstance(text,str) or not 1<=len(text.strip())<=20000 or not 0.5<=speed<=2.0 or voice not in VOICES:
         raise ValueError('Invalid narration settings.')
     width,height=DIMENSIONS[data['quality']]
     background=BACKGROUNDS[data['background']]
@@ -60,23 +60,28 @@ def main():
         if not math.isfinite(duration) or duration<0.2 or not any(t.get('codec_type')=='video' and not t.get('disposition',{}).get('attached_pic') for t in info['streams']): raise ValueError('Upload a valid video clip.')
         has_audio=any(t.get('codec_type')=='audio' for t in info['streams'])
     with tempfile.TemporaryDirectory(prefix='peakcut_voice_') as tmp:
-        tmp=Path(tmp); frames=[]; rate=None; elapsed=0; segments=[]
-        for i,phrase in enumerate(parts):
-            print(f'Generating narration {i+1}/{len(parts)}...',flush=True)
-            samples,sr=tts.create(phrase,voice=voice,speed=speed,lang=VOICES[voice])
-            samples=np.asarray(samples,dtype=np.float32).reshape(-1)
-            if not len(samples) or not np.isfinite(samples).all(): raise RuntimeError('No valid speech generated.')
-            if rate is None: rate=int(sr)
-            if int(sr)!=rate: raise RuntimeError('Unexpected voice sample rate.')
-            silence=np.zeros(round(rate*.12),dtype=np.float32)
-            start=elapsed; end=start+len(samples)/rate
-            segments.append({'start':start,'end':end,'text':phrase})
-            frames.extend((samples,silence))
-            elapsed=end+len(silence)/rate
-            if elapsed>180: raise ValueError('Narration is longer than three minutes. Shorten the text.')
-        pcm=(np.clip(np.concatenate(frames),-1,1)*32767).astype('<i2')
+        tmp=Path(tmp); rate=None; elapsed=0; segments=[]
+        # Write each phrase to disk immediately rather than retaining a long script in RAM.
         with wave.open(str(tmp/'voice.wav'),'wb') as wav:
-            wav.setparams((1,2,rate,0,'NONE','not compressed')); wav.writeframes(pcm.tobytes())
+            for i,phrase in enumerate(parts):
+                print(f'Generating narration {i+1}/{len(parts)}...',flush=True)
+                samples,sr=tts.create(phrase,voice=voice,speed=speed,lang=VOICES[voice])
+                samples=np.asarray(samples,dtype=np.float32).reshape(-1)
+                if not len(samples) or not np.isfinite(samples).all(): raise RuntimeError('No valid speech generated.')
+                if rate is None:
+                    rate=int(sr)
+                    wav.setparams((1,2,rate,0,'NONE','not compressed'))
+                if int(sr)!=rate: raise RuntimeError('Unexpected voice sample rate.')
+                silence_frames=round(rate*.12)
+                start=elapsed; end=start+len(samples)/rate
+                elapsed=end+silence_frames/rate
+                if elapsed>1800:
+                    print('Narration exceeds 30 minutes. Shorten your script or increase speaking speed.',flush=True)
+                    raise SystemExit(1)
+                segments.append({'start':start,'end':end,'text':phrase})
+                pcm=(np.clip(samples,-1,1)*32767).astype('<i2')
+                wav.writeframesraw(pcm.tobytes())
+                wav.writeframesraw(bytes(silence_frames*2))
         size=max(10,round(height*.043)); edge=max(4,round(width*.07)); outline=max(1,round(height*.0025))
         header=f"""[Script Info]
 ScriptType: v4.00+
@@ -108,7 +113,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         else: cmd+=['-map','1:a:0']
         if filters: cmd+=['-vf',','.join(filters)]
         cmd+=['-t',str(elapsed),'-c:v','libx264','-threads','2','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart',str(target)]
-        subprocess.run(cmd,cwd=tmp,check=True,timeout=1800)
+        subprocess.run(cmd,cwd=tmp,check=True,timeout=5400)
         report={'duration':elapsed,'ranking':'narration','edit_style':'voiceover','uploaded_video':bool(has_video),'weights':{'replay':False},'transcript':segments,'resolution':{'width':width,'height':height,'quality':data['quality']},'clips':[{'file':target.name,'start':0,'end':elapsed,'output_duration':elapsed,'score':1}]}
         pending=out/'analysis.tmp'; pending.write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8'); pending.replace(out/'analysis.json')
         print('Clip render progress: 100%',flush=True)
