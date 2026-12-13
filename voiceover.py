@@ -37,7 +37,7 @@ def main():
     args=ap.parse_args()
     data=json.loads(Path(args.request).read_text(encoding='utf-8'))
     text=data['text']; voice=data['voice']; speed=float(data['speed'])
-    if not isinstance(text,str) or not 1<=len(text.strip())<=600 or len(text.split())>100 or not 0.75<=speed<=1.5 or voice not in VOICES:
+    if not isinstance(text,str) or not 1<=len(text.strip())<=600 or len(text.split())>100 or not 0.5<=speed<=2.0 or voice not in VOICES:
         raise ValueError('Invalid narration settings.')
     width,height=DIMENSIONS[data['quality']]
     background=BACKGROUNDS[data['background']]
