@@ -42,7 +42,7 @@ def voice_work(j):
     request=folder/'voice-request.json'
     try:
         with (folder/'log.txt').open('wb') as log:
-            proc=subprocess.run([str(VOICE_RUNTIME),'-u',str(ROOT/'voiceover.py'),'--request',str(request),'--out',str(folder),'--models',str(VOICE_MODELS)],stdout=log,stderr=subprocess.STDOUT,timeout=3600,cwd=ROOT)
+            proc=subprocess.run([str(VOICE_RUNTIME),'-u',str(ROOT/'voiceover.py'),'--request',str(request),'--out',str(folder),'--models',str(VOICE_MODELS)],stdout=log,stderr=subprocess.STDOUT,timeout=7200,cwd=ROOT)
         jobs[j]='done' if proc.returncode==0 and (folder/'analysis.json').is_file() else 'error'
     except Exception:
         with (folder/'log.txt').open('a') as log: log.write('Voiceover engine unavailable. Check the setup and server resources.')
@@ -219,13 +219,13 @@ class H(BaseHTTPRequestHandler):
             accounts.require_edit(email)
             if not voice_ready(): raise accounts.Problem('AI voice engine is not installed. Ask the studio owner to run the voice setup.',503)
             size=int(self.headers.get('Content-Length','0'))
-            if not 1<=size<=8192 or not self.headers.get('Content-Type','').startswith('application/json'):
+            if not 1<=size<=262144 or not self.headers.get('Content-Type','').startswith('application/json'):
                 raise ValueError('Invalid narration request.')
             data=json.loads(self.rfile.read(size))
             if not isinstance(data,dict): raise ValueError('Invalid narration request.')
             text=data.get('text')
-            if not isinstance(text,str) or not 1<=len(text.strip())<=600 or len(text.split())>100 or any(ord(c)<32 and c not in '\n\r\t' for c in text):
-                raise ValueError('Enter 1–600 characters and at most 100 words.')
+            if not isinstance(text,str) or not 1<=len(text.strip())<=20000 or any(ord(c)<32 and c not in '\n\r\t' for c in text):
+                raise ValueError('Enter 1–20,000 characters.')
             voice=data.get('voice'); quality=data.get('quality'); font=data.get('font'); background=data.get('background')
             speed=float(data.get('speed',1))
             if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.5<=speed<=2.0 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
