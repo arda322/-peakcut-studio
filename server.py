@@ -49,6 +49,7 @@ def voice_work(j):
         jobs[j]='error'
     finally:
         request.unlink(missing_ok=True)
+        (folder/'source.video').unlink(missing_ok=True)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -197,8 +198,12 @@ class H(BaseHTTPRequestHandler):
                 if current!=entry['total']:
                     return self.reply(409,{'error':'Upload is incomplete.','received':current})
                 accounts.require_edit(user['email'],consume=True,quality=entry['settings']['quality'])
+                if entry.get('voiceover') and not voice_ready(): raise accounts.Problem('AI voice engine is not installed.',503)
                 uploads.pop(j); jobs[j]='running'
-                threading.Thread(target=work,args=(j,p,entry['settings']),daemon=True).start()
+                if entry.get('voiceover'):
+                    threading.Thread(target=voice_work,args=(j,),daemon=True).start()
+                else:
+                    threading.Thread(target=work,args=(j,p,entry['settings']),daemon=True).start()
                 return self.reply(202,{'id':j})
         except accounts.Problem as e:
             return self.reply(e.status,{'error':str(e)})
@@ -225,12 +230,28 @@ class H(BaseHTTPRequestHandler):
             speed=float(data.get('speed',1))
             if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.75<=speed<=1.5 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
                 raise ValueError('Invalid voice settings or permission not confirmed.')
-            request={'text':text.strip(),'voice':voice,'quality':quality,'font':font,'background':background,'speed':speed,'captions':data['captions']}
+            total=data.get('total',0); fingerprint=data.get('fingerprint',''); original_audio=data.get('original_audio','mute')
+            if type(total) is not int or not 0<=total<=2*1024**3 or original_audio not in ('mute','quiet') or (total and (not isinstance(fingerprint,str) or not re.fullmatch(r'[a-f0-9]{64}',fingerprint))):
+                raise ValueError('Invalid narration video upload.')
+            accounts.require_edit(email,quality=quality)
+            request={'text':text.strip(),'voice':voice,'quality':quality,'font':font,'background':background,'speed':speed,'captions':data['captions'],'original_audio':original_audio,'has_video':bool(total)}
             with lock:
+                for old_id,entry in list(uploads.items()):
+                    if time.monotonic()-entry['updated']>7200:
+                        uploads.pop(old_id,None); jobs.pop(old_id,None); job_owners.pop(old_id,None); shutil.rmtree(JOBS/old_id,ignore_errors=True)
+                    elif total and entry.get('voiceover') and job_owners.get(old_id)==email and entry['total']==total and entry.get('fingerprint')==fingerprint and entry['settings']==request:
+                        entry['updated']=time.monotonic()
+                        return self.reply(200,{'id':old_id,'received':(JOBS/old_id/'source.video').stat().st_size})
                 if any(state in ('running','uploading') for state in jobs.values()):
                     return self.reply(409,{'error':'Finish the existing editing job first.'})
+                if total and shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space.')
                 j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(mode=0o700)
                 (folder/'voice-request.json').write_text(json.dumps(request,ensure_ascii=False),encoding='utf-8')
+                if total:
+                    (folder/'source.video').touch()
+                    jobs[j]='uploading'; job_owners[j]=email
+                    uploads[j]={'total':total,'settings':request,'fingerprint':fingerprint,'voiceover':True,'updated':time.monotonic()}
+                    return self.reply(201,{'id':j,'received':0})
                 accounts.require_edit(email,consume=True,quality=quality)
                 jobs[j]='running'; job_owners[j]=email
                 threading.Thread(target=voice_work,args=(j,),daemon=True).start()
