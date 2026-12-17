@@ -1,4 +1,4 @@
-"""Private single-user PeakCut server."""
+"""Private single-user Clipify server."""
 import os,json,sys,subprocess,threading,uuid,re,argparse,secrets,shutil,importlib.util,time,base64,hashlib
 from http.cookies import SimpleCookie
 os.umask(0o077)
@@ -53,7 +53,7 @@ def voice_work(j):
 
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    server_version='PeakCut'
+    server_version='Clipify'
     sys_version=''
     def end_headers(self):
         self.send_header('X-Frame-Options','DENY')
@@ -115,7 +115,7 @@ class H(BaseHTTPRequestHandler):
         if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
         if not self.auth():
             if u.path=='/':
-                b=b'<!doctype html><meta name="viewport" content="width=device-width"><title>PeakCut sign in</title><h1>PeakCut Studio</h1><p>Use the full private HTTPS link printed by fix-and-start.sh in your Codespaces terminal. Do not share its access key.</p>'
+                b=b'<!doctype html><meta name="viewport" content="width=device-width"><title>Clipify sign in</title><h1>Clipify Video Editor</h1><p>Use the full private HTTPS link printed by fix-and-start.sh in your Codespaces terminal. Do not share its access key.</p>'
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/': return self.serve(ROOT/'index.html','text/html; charset=utf-8')

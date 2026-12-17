@@ -1,4 +1,4 @@
-# PeakCut Studio — Stable
+# Clipify Video Editor — Stable
 
 Start your existing Codespace. In a new terminal, run:
 
