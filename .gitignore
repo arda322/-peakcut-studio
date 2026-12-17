@@ -12,3 +12,7 @@ jobs/
 *.key
 *.sqlite3
 *.sqlite3-*
+
+# Generated Render preview output
+public-site/
+.clipify-public-*/
