@@ -60,6 +60,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()')
         self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('Cross-Origin-Opener-Policy','same-origin')
         super().end_headers()
     def send_html_policy(self,p):
         # Permit only the exact bundled JavaScript, rather than arbitrary inline scripts.
@@ -114,9 +116,9 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200'+secure); self.send_header('Cache-Control','no-store'); self.end_headers(); return
         if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
         if not self.auth():
-            if u.path=='/':
+            if u.path in ('/','/editor'):
                 b=b'<!doctype html><meta name="viewport" content="width=device-width"><title>Clipify sign in</title><h1>Clipify Video Editor</h1><p>Use the full private HTTPS link printed by fix-and-start.sh in your Codespaces terminal. Do not share its access key.</p>'
-                self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
+                self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
         if u.path=='/' and 'account' in q:
             # Keep OAuth callbacks compatible with the existing editor account dialog.
@@ -267,8 +269,24 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             if j: jobs.pop(j,None); job_owners.pop(j,None); shutil.rmtree(JOBS/j,ignore_errors=True)
             return self.reply(500,{'error':'Voiceover service unavailable.'})
+    def trusted_post_origin(self):
+        # Cross-origin and same-site subdomain requests may not change studio state.
+        if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):
+            return False
+        origin=self.headers.get('Origin')
+        if origin=='null': return False
+        allowed=set()
+        configured=os.environ.get('PEAKCUT_AUTH_ORIGIN','').rstrip('/')
+        if configured: allowed.add(configured)
+        name=os.environ.get('CODESPACE_NAME')
+        domain=os.environ.get('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN')
+        if name and domain:
+            allowed.add(f'https://{name}-{self.server.server_port}.{domain}')
+        # Browser requests supply Origin; local terminal clients may omit it.
+        return not origin or not allowed or origin in allowed
+
     def do_POST(self):
-        if not self.auth() or self.headers.get('X-PeakCut')!='1' or self.headers.get('Sec-Fetch-Site')=='cross-site': return self.reply(403,{'error':'Open the running website directly.'})
+        if not self.auth() or self.headers.get('X-PeakCut')!='1' or not self.trusted_post_origin(): return self.reply(403,{'error':'Open the running website directly.'})
         u=urlparse(self.path); j=None
         if u.path=='/api/voiceover': return self.start_voiceover()
         if u.path=='/api/support': return accounts.submit_support(self)
