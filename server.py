@@ -116,7 +116,7 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200'+secure); self.send_header('Cache-Control','no-store'); self.end_headers(); return
         if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
         if not self.auth():
-            if u.path in ('/','/editor'):
+            if u.path in ('/','/editor','/demo-checkout'):
                 b=b'<!doctype html><meta name="viewport" content="width=device-width"><title>Clipify sign in</title><h1>Clipify Video Editor</h1><p>Use the full private HTTPS link printed by fix-and-start.sh in your Codespaces terminal. Do not share its access key.</p>'
                 self.send_response(403); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b); return
             return self.reply(403,{'error':'Use the private link printed by the server.'})
@@ -126,6 +126,7 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303); self.send_header('Location','/editor?account='+state); self.send_header('Cache-Control','no-store'); self.end_headers(); return
         if u.path=='/': return self.serve(ROOT/'home.html','text/html; charset=utf-8')
         if u.path=='/editor': return self.serve(ROOT/'index.html','text/html; charset=utf-8')
+        if u.path=='/demo-checkout': return self.serve(ROOT/'demo-checkout.html','text/html; charset=utf-8')
         if u.path=='/api/access':
             user=accounts.current(self)
             return self.reply(200,accounts.access_info(user['email'] if user else None))
