@@ -369,25 +369,25 @@ function refreshProfile(){
   $('profileAvatar').textContent=name?Array.from(name)[0].toUpperCase():'P';
   $('profileButton').setAttribute('aria-label',signed?'Open account for '+name:'Sign in to studio account');
   $('profileTitle').textContent=signed?'Your account':'Studio account';
-  $('accountIntro').textContent=signed?'Signed in as '+name+' · '+studioUser.email:accountMode==='reset'?'Recover your account using the email you registered with. Resetting your password also reveals your display name.':'Sign in with email and password. Display names are not unique or reserved.';
+  $('accountIntro').textContent=signed?'Signed in as '+name+' · '+studioUser.email:accountMode==='reset'?'Recover your account using the email you registered with. Resetting your password also reveals your display name.':accountMode==='signup'?'Verify your email before creating an account.':'Sign in with email and password. Display names are not unique or reserved.';
   $('accountTabs').hidden=signed;$('accountFields').hidden=signed;$('socialSignIn').hidden=signed||accountMode==='reset';$('googleSignIn').disabled=accountBusy||!socialProviders.includes('google');$('youtubeSignIn').disabled=accountBusy||!socialProviders.includes('google');$('appleSignIn').disabled=accountBusy||!socialProviders.includes('apple');$('socialNotice').textContent=socialProviders.length===2?'Sign in on the provider’s official page. Clipify does not request YouTube channel access.':'Some sign-in providers require configuration by the studio owner.';
   $('profileSave').hidden=signed;$('profileSignout').hidden=!signed;
   $('accountNamePane').hidden=accountMode!=='signup';
-  $('accountCodePane').hidden=accountMode!=='reset';
+  $('accountCodePane').hidden=!['signup','reset'].includes(accountMode);
   $('accountEmail').required=!signed;
   $('accountPassword').required=!signed;
   $('accountPassword').autocomplete=accountMode==='login'?'current-password':'new-password';
   $('passwordLabel').textContent=accountMode==='reset'?'New password':'Password';
   $('displayName').required=!signed&&accountMode==='signup';
-  $('accountCode').required=!signed&&accountMode==='reset';
+  $('accountCode').required=!signed&&['signup','reset'].includes(accountMode);
   $('profileSave').textContent=accountMode==='signup'?'Create account':accountMode==='reset'?'Reset password & sign in':'Sign in';
   for(const [id,m] of [['accountLogin','login'],['accountSignup','signup'],['accountReset','reset']])$(id).className=accountMode===m?'':'secondary';
   $('sendAccountCode').disabled=accountBusy||!accountMailReady;
-  $('profileSave').disabled=accountBusy||(accountMode==='reset'&&!accountMailReady);
+  $('profileSave').disabled=accountBusy||(['signup','reset'].includes(accountMode)&&!accountMailReady);
   $('profileSignout').disabled=accountBusy;
 }
 function accountMessage(s){$('profileError').textContent=s}
-function switchAccount(m){accountMode=m;$('accountPassword').value='';$('accountCode').value='';refreshProfile();accountMessage(m==='reset'&&!accountMailReady?'Email delivery is not configured yet. Contact the studio owner.':'')}
+function switchAccount(m){accountMode=m;$('accountPassword').value='';$('accountCode').value='';refreshProfile();accountMessage(['signup','reset'].includes(m)&&!accountMailReady?'Email delivery is not configured yet. Contact the studio owner.':'')}
 async function accountPost(action,data){
   const r=await fetch('/api/account/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1'},body:JSON.stringify(data)});
   return readResponse(await r.text(),r.status,'Account');
@@ -399,7 +399,7 @@ $('profileClose').onclick=()=>$('profileDialog').close();
 $('accountLogin').onclick=()=>switchAccount('login');
 $('accountSignup').onclick=()=>switchAccount('signup');
 $('accountReset').onclick=()=>switchAccount('reset');
-$('sendAccountCode').onclick=()=>{if(!$('accountEmail').reportValidity())return;const action='reset-code';accountRun(async()=>{const r=await accountPost(action,{email:$('accountEmail').value.trim()});accountMessage(r.message+' Check your inbox and spam folder.')})};
+$('sendAccountCode').onclick=()=>{if(!$('accountEmail').reportValidity())return;const action=accountMode==='signup'?'signup-code':'reset-code';accountRun(async()=>{const r=await accountPost(action,{email:$('accountEmail').value.trim()});accountMessage(r.message+' Check your inbox and spam folder.')})};
 $('profileForm').onsubmit=e=>{e.preventDefault();if(studioUser)return;const action=accountMode;accountRun(async()=>{const a=await accountPost(action,{email:$('accountEmail').value.trim(),password:$('accountPassword').value,name:$('displayName').value.trim(),code:$('accountCode').value.trim()});studioUser=a.user;$('accountPassword').value='';$('accountCode').value='';$('displayName').value='';refreshProfile();await refreshEditAccess();accountMessage('Signed in. Your display name is '+studioUser.name+'.')})};
 $('profileSignout').onclick=()=>accountRun(async()=>{await accountPost('logout',{});studioUser=null;$('profileForm').reset();switchAccount('login');$('profileDialog').close();await refreshEditAccess()});
 try{localStorage.removeItem('peakcut-display-name')}catch(e){}
