@@ -1,5 +1,6 @@
 """Local, captioned 9:16 speech videos using preset Kokoro neural voices."""
 import argparse,json,math,os,re,subprocess,sys,tempfile,textwrap,wave
+from media_safety import MEDIA_OPTIONS, validate_source
 from pathlib import Path
 import numpy as np
 
@@ -50,12 +51,12 @@ def main():
     parts=list(phrases(text.strip()))
     out=Path(args.out).resolve()
     source=out/'source.video'
-    media_options=['-protocol_whitelist','file,pipe','-format_whitelist','mov,matroska,webm,avi,mpegts,mpeg,flv,ogg']
+    media_options=MEDIA_OPTIONS
     has_video=data.get('has_video',False)
     has_audio=False
     if has_video:
         if not source.is_file(): raise ValueError('Uploaded clip is missing.')
-        info=json.loads(subprocess.run(['ffprobe','-v','error',*media_options,'-show_streams','-show_format','-of','json',str(source)],capture_output=True,text=True,check=True,timeout=30).stdout)
+        info=validate_source(source)
         duration=float(info['format']['duration'])
         if not math.isfinite(duration) or duration<0.2 or not any(t.get('codec_type')=='video' and not t.get('disposition',{}).get('attached_pic') for t in info['streams']): raise ValueError('Upload a valid video clip.')
         has_audio=any(t.get('codec_type')=='audio' for t in info['streams'])
