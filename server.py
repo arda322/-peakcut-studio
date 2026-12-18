@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 os.umask(0o077)
 import accounts
 import social_auth
+from media_safety import MAX_SOURCE_BYTES
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
@@ -241,7 +242,7 @@ class H(BaseHTTPRequestHandler):
             if voice not in VOICE_IDS or quality not in accounts.EXPORT_QUALITIES or font not in ('DejaVu Sans','Arial','Verdana','Impact') or background not in ('dark','blue','purple') or not 0.5<=speed<=2.0 or type(data.get('captions')) is not bool or data.get('authorized') is not True:
                 raise ValueError('Invalid voice settings or permission not confirmed.')
             total=data.get('total',0); fingerprint=data.get('fingerprint',''); original_audio=data.get('original_audio','mute')
-            if type(total) is not int or not 0<=total<=2*1024**3 or original_audio not in ('mute','quiet') or (total and (not isinstance(fingerprint,str) or not re.fullmatch(r'[a-f0-9]{64}',fingerprint))):
+            if type(total) is not int or not 0<=total<=MAX_SOURCE_BYTES or original_audio not in ('mute','quiet') or (total and (not isinstance(fingerprint,str) or not re.fullmatch(r'[a-f0-9]{64}',fingerprint))):
                 raise ValueError('Invalid narration video upload.')
             accounts.require_edit(email,quality=quality)
             request={'text':text.strip(),'voice':voice,'quality':quality,'font':font,'background':background,'speed':speed,'captions':data['captions'],'original_audio':original_audio,'has_video':bool(total)}
@@ -323,11 +324,11 @@ class H(BaseHTTPRequestHandler):
             q['playback_speed']=str(playback_speed)
             if any(q.get(k) not in v for k,v in allowed.items()): raise ValueError('Invalid settings or permission not confirmed.')
             accounts.require_edit(user['email'],quality=q['quality'])
-            if not 0<size<=2*1024**3: raise ValueError('Upload must be under 2 GB.')
+            if not 0<size<=MAX_SOURCE_BYTES: raise ValueError('Upload must be under 512 MB.')
             chunked=q.get('chunked')=='1'
             if chunked:
                 total=int(q.get('total','0'))
-                if not 0<total<=2*1024**3 or size>16: raise ValueError('Upload must be between 1 byte and 2 GB.')
+                if not 0<total<=MAX_SOURCE_BYTES or size>16: raise ValueError('Upload must be between 1 byte and 512 MB.')
                 self.rfile.read(size)
                 fingerprint=q.get('fingerprint','')
                 if fingerprint and not re.fullmatch(r'[a-f0-9]{64}',fingerprint): raise ValueError('Invalid file fingerprint.')
@@ -341,7 +342,7 @@ class H(BaseHTTPRequestHandler):
                             entry['updated']=time.monotonic()
                             return self.reply(200,{'id':old_id,'received':(JOBS/old_id/'source.video').stat().st_size})
                 if any(x in ('running','uploading') for x in jobs.values()): return self.reply(409,{'error':'Another job is running or uploading. Finish it first.'})
-                if chunked and shutil.disk_usage(JOBS).free<total+256*1024**2: raise ValueError('Not enough disk space for this video.')
+                if shutil.disk_usage(JOBS).free<(total if chunked else size)+256*1024**2: raise ValueError('Not enough disk space for this video.')
                 j=uuid.uuid4().hex; folder=JOBS/j; folder.mkdir(); jobs[j]='uploading' if chunked else 'running'; job_owners[j]=user['email']
                 if chunked:
                     (folder/'source.video').touch()
