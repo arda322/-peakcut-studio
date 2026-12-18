@@ -5,6 +5,7 @@ from bisect import bisect_right
 from pathlib import Path
 from urllib.parse import urlparse
 import numpy as np
+from media_safety import MEDIA_OPTIONS, validate_source
 
 # Keep CPU usage bounded on small Codespaces while using larger machines.
 def available_threads():
@@ -27,7 +28,7 @@ def run(cmd, **kw):
 
 
 def probe(p):
-    return json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',p],capture_output=True,text=True).stdout)
+    return validate_source(p)
 
 
 def acquire(source, work):
@@ -96,7 +97,7 @@ def analyze(p, duration, audio, segments, heat, layout='fit'):
     except Exception as exc:
         if layout=='fill': print(f'Face tracking unavailable; using centered crop: {exc}',flush=True)
     # One small frame per second; expensive face detection only for fill mode.
-    proc=subprocess.Popen(['ffmpeg','-v','error','-threads',str(CPU_THREADS),'-i',str(p),'-map','0:v:0','-an','-sn','-filter_threads','1','-vf','fps=1,scale=192:108:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
+    proc=subprocess.Popen(['ffmpeg','-v','error','-threads',str(CPU_THREADS),*MEDIA_OPTIONS,'-i',str(p),'-map','0:v:0','-an','-sn','-filter_threads','1','-vf','fps=1,scale=192:108:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],stdout=subprocess.PIPE)
     i=0
     try:
         while True:
@@ -390,7 +391,7 @@ def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
         for frac in (.06,.18,.32,.48,.64,.80,.94):
             at=start+(end-start)*frac
             try:
-                raw=run(['ffmpeg','-v','error','-threads',str(CPU_THREADS),'-ss',f'{at:.3f}','-i',p,'-map','0:v:0','-frames:v','1','-an','-vf',f'scale={sw}:{sh}:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],capture_output=True,timeout=15).stdout
+                raw=run(['ffmpeg','-v','error','-threads',str(CPU_THREADS),'-ss',f'{at:.3f}',*MEDIA_OPTIONS,'-i',p,'-map','0:v:0','-frames:v','1','-an','-vf',f'scale={sw}:{sh}:flags=fast_bilinear','-f','rawvideo','-pix_fmt','gray','-'],capture_output=True,timeout=15).stdout
                 if len(raw)!=sw*sh: continue
                 frame=cv2.equalizeHist(np.frombuffer(raw,dtype=np.uint8).reshape(sh,sw))
                 found=[]
@@ -535,7 +536,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
             filters=['-filter_complex_threads','1','-filter_complex',vf+'[outv]','-map','[outv]','-map','0:a:0?']
         else:
             filters=['-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf]
-        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads',str(CPU_THREADS),'-ss',f'{start:.3f}','-t',f'{end-start:.6f}','-i',str(p),'-t',f'{output_duration:.6f}',
+        cmd=['ffmpeg','-hide_banner','-loglevel','error','-y','-threads',str(CPU_THREADS),'-ss',f'{start:.3f}','-t',f'{end-start:.6f}',*MEDIA_OPTIONS,'-i',str(p),'-t',f'{output_duration:.6f}',
              *filters,*audio_filters,'-c:v','libx264','-threads',str(CPU_THREADS),'-preset',{'fast':'ultrafast','balanced':'veryfast','quality':'medium'}[editing_speed],'-crf','21',
              '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-progress','pipe:1','-nostats',str(out)]
         with subprocess.Popen(cmd,cwd=tmp,stdout=subprocess.PIPE,text=True) as proc:
@@ -571,7 +572,7 @@ def main():
         if not any(s['codec_type']=='video' for s in streams) or duration<=0: raise ValueError('Input must contain a video with a known duration.')
         audio=None; segments=[]
         if any(s['codec_type']=='audio' for s in streams):
-            audio=work/'audio.wav'; run(['ffmpeg','-v','error','-y','-i',p,'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',audio])
+            audio=work/'audio.wav'; run(['ffmpeg','-v','error','-y',*MEDIA_OPTIONS,'-i',p,'-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',audio])
             if not args.no_captions or args.edit_style=='jynxzi': segments=transcribe(audio,args.model,args.language)
         if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
         video_stream=next(s for s in streams if s['codec_type']=='video'); source_size=(int(video_stream['width']),int(video_stream['height']))
