@@ -52,6 +52,8 @@ def voice_work(j):
         (folder/'source.video').unlink(missing_ok=True)
 
 class H(BaseHTTPRequestHandler):
+    # Bound the lifetime of stalled client connections.
+    timeout=30
     def log_message(self,*args): pass
     server_version='Clipify'
     sys_version=''
@@ -135,7 +137,7 @@ class H(BaseHTTPRequestHandler):
             if voice not in VOICE_IDS: return self.reply(404,{'error':'Unknown voice.'})
             return self.serve(VOICE_MODELS/'previews-v1'/(voice+'.wav'),'audio/wav')
         if u.path=='/api/support': return self.reply(200,{'configured':accounts.support_ready()})
-        if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'social_providers':social_auth.providers()})
+        if u.path=='/api/account': return self.reply(200,{'user':accounts.current(self),'email_ready':accounts.mail_ready(),'signup_verification_required':accounts.signup_verification_required(),'social_providers':social_auth.providers()})
         if u.path=='/api/account/oauth/callback': return social_auth.callback(self,q)
         if u.path=='/api/account/oauth/google': return social_auth.start(self,'google')
         if u.path=='/api/account/oauth/apple': return social_auth.start(self,'apple')
@@ -284,7 +286,7 @@ class H(BaseHTTPRequestHandler):
         if name and domain:
             allowed.add(f'https://{name}-{self.server.server_port}.{domain}')
         # Browser requests supply Origin; local terminal clients may omit it.
-        return not origin or not allowed or origin in allowed
+        return not origin or origin in allowed or (not allowed and not LAN)
 
     def do_POST(self):
         if not self.auth() or self.headers.get('X-PeakCut')!='1' or not self.trusted_post_origin(): return self.reply(403,{'error':'Open the running website directly.'})
