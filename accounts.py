@@ -144,6 +144,10 @@ def limit(scope,n,seconds):
         else:
             con.execute('INSERT OR REPLACE INTO limits VALUES(?,?,1)',(scope,now))
 
+def signup_verification_required():
+    # The production-preparation branch never permits unverified registration.
+    return True
+
 def mail_ready():
     return all(os.getenv('PEAKCUT_SMTP_'+k) for k in ('HOST','USER','PASSWORD','FROM'))
 
@@ -327,10 +331,10 @@ def post(handler,path,secure):
         if not isinstance(data,dict): raise Problem('Invalid account request.')
         if path=='logout':
             end_session(handler); cookie(handler,secure=secure); return handler.reply(200,{'ok':True})
-        if path not in ('signup','login','reset-code','reset'): raise Problem('Unknown account action.',404)
+        if path not in ('signup','signup-code','login','reset-code','reset'): raise Problem('Unknown account action.',404)
         email=email_value(data.get('email'))
-        if path=='reset-code':
-            request_code(email,'reset')
+        if path in ('signup-code','reset-code'):
+            request_code(email,'signup' if path=='signup-code' else 'reset')
             return handler.reply(200,{'ok':True,'message':'If this address is eligible, a verification code will be emailed.'})
         password=password_value(data.get('password'))
         if path=='login':
@@ -341,8 +345,9 @@ def post(handler,path,secure):
         else:
             name=display_name(data.get('name')) if path=='signup' else None
             if path=='signup':
-                # Private studio only: the email is not verified at signup.
+                # Verify ownership of the email before creating an account.
                 limit('signup-global',20,3600); limit('signup:'+email,5,3600)
+                consume_code(email,'signup',data.get('code'))
             else:
                 consume_code(email,'reset',data.get('code'))
             salt=secrets.token_hex(16); hashed=password_hash(password,salt)
