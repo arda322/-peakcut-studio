@@ -372,7 +372,7 @@ def captions(path,segments,start,end,font,emoji,width,height,playback_speed=1.0)
     path.write_text(header+'\n'.join(events)+'\n',encoding='utf-8-sig')
 
 
-def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
+def sample_faces(p,start,end,source_width,source_height):
     """Find a recurring face anywhere in the source, not just fixed corner boxes."""
     W,H=source_width,source_height
     samples=[]
@@ -408,6 +408,31 @@ def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
                 print(f'Webcam sample skipped: {exc}',flush=True)
     except Exception as exc:
         print(f'Webcam face detection unavailable: {exc}',flush=True)
+    return samples
+
+def debate_filter(samples,source_size,width,height,timing,fps):
+    W,H=source_size
+    top=2*round(height/4)
+    panels=[]
+    crops=[]
+    for i,h in enumerate((top,height-top)):
+        picks=[]
+        for frame in samples:
+            side=[f for f in frame if int(f[0]>=.5)==i]
+            if side: picks.append(max(side,key=lambda f:f[2]))
+        x,y,_,size=np.median(picks,axis=0) if picks else (.25+.5*i,.5,0,.4)
+        ch=max(2,int(min(H,max(.64,2.6*size)*H,W*.5*h/width)//2)*2)
+        cw=max(2,int(min(W*.5,ch*width/h)//2)*2)
+        left=int(np.clip(x*W-cw/2,i*W/2,(i+1)*W/2-cw)//2)*2
+        upper=int(np.clip(y*H-ch*.44,0,H-ch)//2)*2
+        crops.append([left,upper,cw,ch])
+        panels.append(f'[s{i}]crop={cw}:{ch}:{left}:{upper},scale={width}:{h},setsar=1[p{i}]')
+    graph=f'[0:v:0]{timing}fps={fps},split=2[s0][s1];'+';'.join(panels)+';[p0][p1]vstack=inputs=2'
+    return graph,{'crops':crops}
+
+def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
+    W,H=source_width,source_height
+    samples=sample_faces(p,start,end,W,H)
     corners={'top-left':(0,0),'top-right':(1,0),'bottom-left':(0,1),'bottom-right':(1,1),'middle-left':(0,.5),'middle-right':(1,.5),'top-center':(.5,0),'bottom-center':(.5,1),'center':(.5,.5)}
     rw=min(W,max(2,W*float(size)/100))
     aspect={'wide':16/9,'square':1.,'portrait':.75}[shape]
@@ -498,7 +523,9 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                 chain.append('atempo=2'); tempo/=2
             chain.append(f'atempo={tempo:.6f}')
             audio_filters=['-af',','.join(chain)]
-        if edit_style in ('streamer','jynxzi'):
+        if edit_style=='debate':
+            vf,camera_info=debate_filter(sample_faces(p,start,end,*source_size),source_size,width,height,timing,fps)
+        elif edit_style in ('streamer','jynxzi'):
             if source_size is None: raise ValueError('Missing source video dimensions')
             (x,y,cw,ch),position,detected=streamer_camera(p,start,end,*source_size,camera_position,camera_size,camera_shape)
             camera_info={'position':position,'detected':detected,'fallback':camera_position=='auto' and not detected,'crop':[x,y,cw,ch]}
@@ -531,7 +558,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
                 vf+=(f",scale=w='ceil({width}*({z})/2)*2':h='ceil({height}*({z})/2)*2':eval=frame:flags=fast_bilinear,"
                      f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1")
         if segments: vf+=',ass=captions.ass'
-        if edit_style in ('streamer','jynxzi'):
+        if edit_style in ('streamer','jynxzi','debate'):
             filters=['-filter_complex_threads','1','-filter_complex',vf+'[outv]','-map','[outv]','-map','0:a:0?']
         else:
             filters=['-map','0:v:0','-map','0:a:0?','-filter_threads','1','-vf',vf]
@@ -552,7 +579,7 @@ def render(p,out,segments,faces,start,end,font,emoji,width,height,zoom,layout='f
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['144','240','360','480','720','1080','1440','2160'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer','jynxzi'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('source',nargs='?',help='Local video or authorized video URL'); ap.add_argument('--out',default='clips'); ap.add_argument('--count',type=int,default=1); ap.add_argument('--length',default='30',help='Seconds (3–180), or auto'); ap.add_argument('--model',default='base'); ap.add_argument('--language',default=None); ap.add_argument('--font',default='DejaVu Sans'); ap.add_argument('--quality',choices=['144','240','360','480','720','1080','1440','2160'],default='720'); ap.add_argument('--editing-speed',choices=['fast','balanced','quality'],default='fast'); ap.add_argument('--playback-speed',type=float,default=1.0); ap.add_argument('--layout',choices=['fit','fill'],default='fit'); ap.add_argument('--edit-style',choices=['normal','streamer','jynxzi','debate'],default='normal'); ap.add_argument('--camera-position',choices=['auto','top-left','top-right','bottom-left','bottom-right','middle-left','middle-right','top-center','bottom-center','center'],default='auto'); ap.add_argument('--camera-size',choices=['15','20','25','30','35','40'],default='25'); ap.add_argument('--camera-shape',choices=['wide','square','portrait'],default='wide'); ap.add_argument('--screen-framing',choices=['fill','wide'],default='fill'); ap.add_argument('--screen-anchor',choices=['left','center','right'],default='center'); ap.add_argument('--no-emoji',action='store_true'); ap.add_argument('--no-zoom',action='store_true'); ap.add_argument('--no-captions',action='store_true',help='Skip Whisper explicitly (audio/motion/replay analysis still runs)'); ap.add_argument('--replay-json',help='Optional JSON file containing start_time, end_time, value entries for your video'); args=ap.parse_args()
     if not args.source: args.source=input('Paste your authorized video URL or file path: ').strip().strip('"')
     if not args.source: ap.error('A video is required.')
     if args.length!='auto':
@@ -575,7 +602,7 @@ def main():
             if not args.no_captions or args.edit_style=='jynxzi': segments=transcribe(audio,args.model,args.language)
         if not segments: print('No speech captions available (no speech/audio or captions explicitly disabled).',flush=True)
         video_stream=next(s for s in streams if s['codec_type']=='video'); source_size=(int(video_stream['width']),int(video_stream['height']))
-        if args.edit_style in ('streamer','jynxzi'):
+        if args.edit_style in ('streamer','jynxzi','debate'):
             # Rotation metadata can change the decoded coordinate system.
             rotation=next((d.get('rotation',0) for d in video_stream.get('side_data_list',[]) if 'rotation' in d),0)
             if abs(int(rotation))%180==90: source_size=source_size[::-1]
