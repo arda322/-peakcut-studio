@@ -412,6 +412,7 @@ def sample_faces(p,start,end,source_width,source_height):
 
 def debate_filter(samples,source_size,width,height,timing,fps):
     W,H=source_size
+    top=2*round(height*.30/2)
     left_width=2*round(width/4)
     panels=[]
     crops=[]
@@ -421,13 +422,15 @@ def debate_filter(samples,source_size,width,height,timing,fps):
             side=[f for f in frame if int(f[0]>=.5)==i]
             if side: picks.append(max(side,key=lambda f:f[2]))
         x,y,_,size=np.median(picks,axis=0) if picks else (.25+.5*i,.5,0,.4)
-        ch=max(2,int(min(H,max(.90,4.5*size)*H,W*.5*height/w)//2)*2)
-        cw=max(2,int(min(W*.5,ch*w/height)//2)*2)
+        ch=max(2,int(min(H,max(.58,2.5*size)*H,W*.5*top/w)//2)*2)
+        cw=max(2,int(min(W*.5,ch*w/top)//2)*2)
         left=int(np.clip(x*W-cw/2,i*W/2,(i+1)*W/2-cw)//2)*2
         upper=int(np.clip(y*H-ch*.44,0,H-ch)//2)*2
         crops.append([left,upper,cw,ch])
-        panels.append(f'[s{i}]crop={cw}:{ch}:{left}:{upper},scale={w}:{height},setsar=1[p{i}]')
-    graph=f'[0:v:0]{timing}fps={fps},split=2[s0][s1];'+';'.join(panels)+';[p0][p1]hstack=inputs=2'
+        panels.append(f'[s{i}]crop={cw}:{ch}:{left}:{upper},scale={w}:{top},setsar=1[p{i}]')
+    graph=f'[0:v:0]{timing}fps={fps},split=3[s0][s1][full];'+';'.join(panels)+';[p0][p1]hstack=inputs=2[row];'
+    graph+=(f'[full]scale={width}:{height-top}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+            f'pad={width}:{height-top}:(ow-iw)/2:(oh-ih)/2:color=0x101018,setsar=1[scene];[row][scene]vstack=inputs=2')
     return graph,{'crops':crops}
 
 def streamer_camera(p,start,end,source_width,source_height,position,size,shape):
