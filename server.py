@@ -275,7 +275,6 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'):
             return False
         origin=self.headers.get('Origin')
-        if origin=='null': return False
         allowed=set()
         configured=os.environ.get('PEAKCUT_AUTH_ORIGIN','').rstrip('/')
         if configured: allowed.add(configured)
@@ -283,6 +282,15 @@ class H(BaseHTTPRequestHandler):
         domain=os.environ.get('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN')
         if name and domain:
             allowed.add(f'https://{name}-{self.server.server_port}.{domain}')
+        # A Codespaces proxy may replace Origin with its local destination.
+        # Require browser same-origin metadata AND the editor's public address.
+        if name and domain and self.headers.get('Sec-Fetch-Site')=='same-origin':
+            public=f'https://{name}-{self.server.server_port}.{domain}'
+            local={f'{scheme}://{host}:{self.server.server_port}'
+                   for scheme in ('http','https') for host in ('localhost','127.0.0.1','[::1]')}
+            if origin in local and self.headers.get('X-Clipify-Origin')==public:
+                return True
+        if origin=='null': return False
         # Browser requests supply Origin; local terminal clients may omit it.
         return not origin or not allowed or origin in allowed
 
@@ -292,7 +300,21 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get('X-PeakCut')!='1':
             return self.reply(403,{'error':'Missing editor request header. Reload the editor with Ctrl+Shift+R and try again.'})
         if not self.trusted_post_origin():
-            return self.reply(403,{'error':'Website address mismatch. Open the private Codespaces link in its own browser tab, outside the preview.'})
+            site=self.headers.get('Sec-Fetch-Site')
+            if site not in (None,'same-origin','none'):
+                reason='Cross-site request blocked. Open the editor outside the preview.'
+            elif self.headers.get('Origin')=='null':
+                reason='Browser hid the website address. Try the private link in a regular browser tab.'
+            elif not self.headers.get('X-Clipify-Origin'):
+                reason='Editor address missing. Hard refresh with Ctrl+Shift+R.'
+            else:
+                name=os.environ.get('CODESPACE_NAME')
+                domain=os.environ.get('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN')
+                if name and domain and self.headers.get('X-Clipify-Origin')==f'https://{name}-{self.server.server_port}.{domain}':
+                    reason='Editor address correct, but forwarding changed the request. Code F1.' if site=='same-origin' else 'Browser site information missing. Code F2.'
+                else:
+                    reason='Address mismatch. Check that the editor is on the current Codespace port 8765.'
+            return self.reply(403,{'error':reason})
         u=urlparse(self.path); j=None
         if u.path=='/api/voiceover': return self.start_voiceover()
         if u.path=='/api/support': return accounts.submit_support(self)

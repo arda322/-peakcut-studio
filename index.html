@@ -207,7 +207,7 @@ const $=id=>document.getElementById(id);let busy=false,ready=false,missing=[],jo
       if(!confirm('Cancel the unfinished upload? You will need to select the video again.'))return;
       $('clearUpload').disabled=true;
       try{
-        const r=await fetch('/api/uploads/'+active.id+'/cancel',{method:'POST',headers:{'X-PeakCut':'1'},credentials:'same-origin'});
+        const r=await fetch('/api/uploads/'+active.id+'/cancel',{method:'POST',headers:{'X-PeakCut':'1','X-Clipify-Origin':location.origin},credentials:'same-origin'});
         readResponse(await r.text(),r.status,'Cancel upload');
         $('clearUpload').hidden=true;
         if(!await recoverActive())status('Upload cleared. Choose your video and try again.',false,0)
@@ -223,7 +223,7 @@ const $=id=>document.getElementById(id);let busy=false,ready=false,missing=[],jo
   finally{busy=false;controls()}
   return true;
 }
-function upload(url,body){return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST',url);x.setRequestHeader('X-PeakCut','1');x.setRequestHeader('Accept','application/json');if(typeof body==='string')x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');x.upload.onprogress=e=>{if(e.lengthComputable)status('Sending source · '+Math.round(100*e.loaded/e.total)+'%',false,Math.round(15*e.loaded/e.total))};x.onload=()=>{try{resolve(readResponse(x.responseText,x.status,'Video submission'))}catch(e){reject(e)}};x.onerror=()=>reject(Error('Connection to editing engine interrupted.'));x.send(body)})}async function uploadChunks(q,file,voiceRequest=null){
+function upload(url,body){return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST',url);x.setRequestHeader('X-PeakCut','1');x.setRequestHeader('X-Clipify-Origin',location.origin);x.setRequestHeader('Accept','application/json');if(typeof body==='string')x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');x.upload.onprogress=e=>{if(e.lengthComputable)status('Sending source · '+Math.round(100*e.loaded/e.total)+'%',false,Math.round(15*e.loaded/e.total))};x.onload=()=>{try{resolve(readResponse(x.responseText,x.status,'Video submission'))}catch(e){reject(e)}};x.onerror=()=>reject(Error('Connection to editing engine interrupted.'));x.send(body)})}async function uploadChunks(q,file,voiceRequest=null){
   if(!file.size||file.size>2*1024**3)throw Error('Choose a video under 2 GB.');
   if(!globalThis.crypto?.subtle)throw Error('Open the private HTTPS website to use resumable uploads.');
   // Hash bounded blocks, then their digests: no need to hold the full video in memory.
@@ -242,13 +242,13 @@ function upload(url,body){return new Promise((resolve,reject)=>{const x=new XMLH
   async function post(path,body){
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),120000);
     try{
-      const r=await fetch(path,{method:'POST',headers:{'X-PeakCut':'1','Accept':'application/json','Content-Type':'application/octet-stream'},credentials:'same-origin',body,signal:controller.signal});
+      const r=await fetch(path,{method:'POST',headers:{'X-PeakCut':'1','X-Clipify-Origin':location.origin,'Accept':'application/json','Content-Type':'application/octet-stream'},credentials:'same-origin',body,signal:controller.signal});
       return readResponse(await r.text(),r.status,'Chunk upload');
     }finally{clearTimeout(timer)}
   }
   let init;
   for(let attempt=0;;){
-    try{if(voiceRequest){const r=await fetch('/api/voiceover',{method:'POST',headers:{'X-PeakCut':'1','Content-Type':'application/json','Accept':'application/json'},credentials:'same-origin',body:JSON.stringify({...voiceRequest,total:file.size,fingerprint}),signal:AbortSignal.timeout(120000)});init=readResponse(await r.text(),r.status,'Voice video upload')}else{init=await post('/api/jobs?'+q,'init')}break}
+    try{if(voiceRequest){const r=await fetch('/api/voiceover',{method:'POST',headers:{'X-PeakCut':'1','X-Clipify-Origin':location.origin,'Content-Type':'application/json','Accept':'application/json'},credentials:'same-origin',body:JSON.stringify({...voiceRequest,total:file.size,fingerprint}),signal:AbortSignal.timeout(120000)});init=readResponse(await r.text(),r.status,'Voice video upload')}else{init=await post('/api/jobs?'+q,'init')}break}
     catch(e){if(!transient(e)||++attempt>12)throw e;await pause(attempt)}
   }
   offset=Number(init.received||0);
@@ -325,7 +325,7 @@ $('voiceGenerate').onclick=async()=>{
    const request={text,voice:$('voicePreset').value,speed:Number($('voiceSpeed').value),background:$('voiceBackground').value,captions:$('voiceCaptions').checked,quality:$('quality').value,font:$('font').value,authorized:true,original_audio:$('voiceOriginalAudio').value};
    const file=$('voiceFile').files[0];let j;
    if(file){$('voiceStatus').textContent='Uploading your clip, then generating narration…';j=await uploadChunks(new URLSearchParams(),file,request)}
-   else{const r=await fetch('/api/voiceover',{method:'POST',headers:{'Content-Type':'application/json','X-PeakCut':'1','Accept':'application/json'},credentials:'same-origin',body:JSON.stringify(request)});j=readResponse(await r.text(),r.status,'Voice generation')}
+   else{const r=await fetch('/api/voiceover',{method:'POST',headers:{'Content-Type':'application/json','X-PeakCut':'1','X-Clipify-Origin':location.origin,'Accept':'application/json'},credentials:'same-origin',body:JSON.stringify(request)});j=readResponse(await r.text(),r.status,'Voice generation')}
    job=j.id;await poll();
    $('voiceStatus').textContent='Voice video ready. Download the MP4 from Rendered preview.';$('preview').scrollIntoView({behavior:'smooth',block:'center'});
  }catch(e){$('voiceStatus').textContent=e.message;$('summary').textContent='Voice generation stopped. Check the processing log.'}
@@ -389,7 +389,7 @@ function refreshProfile(){
 function accountMessage(s){$('profileError').textContent=s}
 function switchAccount(m){accountMode=m;$('accountPassword').value='';$('accountCode').value='';refreshProfile();accountMessage(m==='reset'&&!accountMailReady?'Email delivery is not configured yet. Contact the studio owner.':'')}
 async function accountPost(action,data){
-  const r=await fetch('/api/account/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1'},body:JSON.stringify(data)});
+  const r=await fetch('/api/account/'+action,{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1','X-Clipify-Origin':location.origin},body:JSON.stringify(data)});
   return readResponse(await r.text(),r.status,'Account');
 }
 async function checkAccount(){try{const a=await api('/api/account');studioUser=a.user;accountMailReady=a.email_ready;socialProviders=a.social_providers||[];refreshProfile();await refreshEditAccess()}catch(e){accountMessage(e.message)}}
@@ -519,7 +519,7 @@ $('supportForm').onsubmit=async e=>{
  e.preventDefault();if(supportSending||!supportConfigured||!$('supportConsent').checked)return;
  supportSending=true;$('supportSend').disabled=true;$('supportStatus').textContent='Sending report…';
  try{
-  const response=await fetch('/api/support',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1'},body:JSON.stringify({category:$('supportCategory').value,report:$('supportText').value.trim(),video_url:$('supportVideo').value.trim()})});
+  const response=await fetch('/api/support',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1','X-Clipify-Origin':location.origin},body:JSON.stringify({category:$('supportCategory').value,report:$('supportText').value.trim(),video_url:$('supportVideo').value.trim()})});
   const result=readResponse(await response.text(),response.status,'Support');
   if(!result.ok)throw Error('Unable to save report.');
   $('supportForm').reset();$('supportStatus').textContent='Report saved to the studio inbox.';
@@ -539,7 +539,7 @@ async function loadReports(action,id){
  const generation=adminGeneration;
  adminBusy=true;$('adminLoad').disabled=true;$('adminStatus').textContent='Loading reports…';
  try{
-  const r=await fetch('/api/support/admin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1'},body:JSON.stringify({key:$('adminKey').value,action,id})});
+  const r=await fetch('/api/support/admin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-PeakCut':'1','X-Clipify-Origin':location.origin},body:JSON.stringify({key:$('adminKey').value,action,id})});
   const result=readResponse(await r.text(),r.status,'Admin inbox');
   if(generation!==adminGeneration||!$('adminDialog').open)return;
   $('adminReports').replaceChildren();
