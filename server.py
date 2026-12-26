@@ -111,9 +111,9 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError): pass
     def do_GET(self):
         u=urlparse(self.path); q=parse_qs(u.query)
-        if LAN and u.path=='/' and secrets.compare_digest(q.get('key',[''])[0].encode('utf-8'),KEY.encode('ascii')):
+        if LAN and u.path in ('/','/editor') and secrets.compare_digest(q.get('key',[''])[0].encode('utf-8'),KEY.encode('ascii')):
             secure='; Secure' if os.environ.get('CODESPACE_NAME') or os.environ.get('PEAKCUT_AUTH_ORIGIN','').startswith('https://') else ''
-            self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200'+secure); self.send_header('Cache-Control','no-store'); self.end_headers(); return
+            self.send_response(303); self.send_header('Location',u.path); self.send_header('Set-Cookie',f'peakcut={KEY}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200'+secure); self.send_header('Cache-Control','no-store'); self.end_headers(); return
         if u.path=='/api/build': return self.reply(200,{'version':'stable-1'})
         if not self.auth():
             if u.path in ('/','/editor','/demo-checkout'):
@@ -287,7 +287,12 @@ class H(BaseHTTPRequestHandler):
         return not origin or not allowed or origin in allowed
 
     def do_POST(self):
-        if not self.auth() or self.headers.get('X-PeakCut')!='1' or not self.trusted_post_origin(): return self.reply(403,{'error':'Open the running website directly.'})
+        if not self.auth():
+            return self.reply(403,{'error':'Private session missing or expired. Allow cookies and reopen the latest private link from jobs/server.log.'})
+        if self.headers.get('X-PeakCut')!='1':
+            return self.reply(403,{'error':'Missing editor request header. Reload the editor with Ctrl+Shift+R and try again.'})
+        if not self.trusted_post_origin():
+            return self.reply(403,{'error':'Website address mismatch. Open the private Codespaces link in its own browser tab, outside the preview.'})
         u=urlparse(self.path); j=None
         if u.path=='/api/voiceover': return self.start_voiceover()
         if u.path=='/api/support': return accounts.submit_support(self)
